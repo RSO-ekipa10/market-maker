@@ -1,0 +1,3 @@
+# Dev overrides (a local cluster): everything else as in values.yaml.
+env:
+  APP_ENV: dev

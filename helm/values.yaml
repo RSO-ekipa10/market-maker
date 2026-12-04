@@ -1,0 +1,64 @@
+# Defaults, safe for a local cluster. values-dev.yaml and values-prod.yaml override them. The pipeline sets
+# image.repository, image.tag (sha-<commit>) and image.digest with --set-string and never puts secrets into values.
+
+image:
+  repository: docker.io/example/market-maker
+  tag: latest
+  # sha256:<64 hex>; when set, the image is pulled by digest (the tag stays for people).
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Exactly one Pod, and the Deployment strategy is Recreate (no surge), both fixed in the chart: the bot must never run
+# twice at once. The schema refuses any other count.
+replicaCount: 1
+
+# The health probes are the only endpoint. The Service exists for the release's smoke test.
+service:
+  port: 8080
+
+# More Pod annotations; the pipeline adds checksum/app-env so the Pod restarts when the Secret changes.
+podAnnotations: {}
+
+# Environment variables that must not be in values come from this Secret. The pipeline creates it from the
+# organization secret MARKET_MAKER_ENV; it is optional, so the chart renders without it.
+existingSecret: market-maker-env
+
+# Non-secret startup settings, rendered into a ConfigMap (all values are strings). A change restarts the Pod, because
+# the environment is read only at start. Each key is described in README.md and bounded by the schema as src/config.ts
+# bounds it; PORT is rendered from service.port, and the schema refuses it here.
+env:
+  APP_ENV: production
+  # Drain after SIGTERM: readiness answers 503 and the Pod keeps working for this long before it closes. Nothing routes
+  # requests to the bot, so it does not need to wait; the longest value (15000) still fits into
+  # terminationGracePeriodSeconds (30 in the Deployment) with the 10 seconds a close may take.
+  SHUTDOWN_DELAY_MS: "0"
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 96Mi
+  limits:
+    memory: 256Mi
+
+# readiness gets 4 seconds so a busy moment does not make the kubelet mark the Pod not ready; startup and liveness use
+# the kubelet's default of 1. Keep each timeout below its periodSeconds.
+probes:
+  startup:
+    path: /health/startup
+    periodSeconds: 2
+    timeoutSeconds: 1
+    failureThreshold: 30
+  readiness:
+    path: /health/ready
+    periodSeconds: 10
+    timeoutSeconds: 4
+    failureThreshold: 3
+  liveness:
+    path: /health/live
+    periodSeconds: 10
+    timeoutSeconds: 1
+    failureThreshold: 3
+
+# Run by "helm test" after every deploy: asks the readiness endpoint through the Service.
+smokeTest:
+  image: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4

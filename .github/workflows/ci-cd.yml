@@ -1,0 +1,50 @@
+# CI/CD of market-maker. The steps live in the organization's shared workflow
+# (RSO-ekipa10/.github, .github/workflows/service-ci-cd.yml); this file only says when it runs and with which settings.
+#   pull request   tests and checks (required check "pipeline / test")
+#   push to main   tests, then the image is built once and pushed to Docker Hub
+#   manual run     deploy only, of the image of an earlier commit of main (input "sha"); nothing while deploy is false
+name: ci-cd
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit SHA from main whose image to deploy (empty = newest commit)
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # Pull requests: a newer push cancels the older run. Main and manual runs from main share one group and never cancel
+  # a running one (a killed "helm upgrade" leaves the release stuck); GitHub keeps one waiting run per group, so the
+  # newest commit wins. A manual run from another branch gets its own group and deploys nothing.
+  group: ${{ github.workflow }}-${{ (github.event_name == 'pull_request' || github.ref != 'refs/heads/main') && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  pipeline:
+    # A called workflow gets at most these permissions; only its deploy job asks for id-token.
+    permissions:
+      contents: read
+      id-token: write # Azure login with OIDC in the deploy job
+    # @main until the first release tag of RSO-ekipa10/.github exists; then pin to that tag's commit SHA:
+    #   uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@<40-character SHA> # <tag>
+    uses: RSO-ekipa10/.github/.github/workflows/service-ci-cd.yml@main
+    with:
+      service: market-maker
+      dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+      azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
+      sha: ${{ inputs.sha }}
+      deploy: false # no deploy yet: merges build the image only
+    secrets:
+      # Named secrets only, no "inherit": the shared workflow gets nothing else.
+      dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
+      azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }} # secrets, so the public logs mask them
+      azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      app-env: ${{ secrets.MARKET_MAKER_ENV }} # optional; becomes the Kubernetes Secret market-maker-env

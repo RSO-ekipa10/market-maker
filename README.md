@@ -57,6 +57,9 @@ npm run typecheck
 npm test             # npm test -- --coverage for the report (80 % gate on lines, functions and statements)
 ```
 
+The chart is checked the way the pipeline checks it: `helm lint helm -f helm/values-dev.yaml` (and the prod values) and
+`helm template market-maker helm -f helm/values-prod.yaml | kubeconform -strict`.
+
 ## Layout (Clean Architecture)
 
 | Folder | Holds | May import |
@@ -65,5 +68,18 @@ npm test             # npm test -- --coverage for the report (80 % gate on lines
 | `src/web` | The health routes | use cases |
 | `src/main.ts` | Composition root | everything |
 | `src/config.ts`, `src/shutdown.ts`, `src/logger.ts` | Typed configuration, the shutdown sequence (its steps are passed in, so it is tested with fake timers), the structured logger (credentials redacted) | the logger port |
+| `helm` | Chart with dev and prod values and a `helm test` smoke test | |
 
 The lint fails when an inner layer imports an outer one.
+
+## Delivery
+
+Pull requests run lint, type check, tests with coverage, chart checks and an image build. A merge to `main` builds the
+image once and pushes it to Docker Hub; nothing is deployed yet. The steps live in the organization's shared workflow;
+see [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). The image holds `dist/` and the production
+dependencies and runs as a non-root user on a read-only file system.
+
+The chart (`helm`) creates a Deployment (one Pod, `Recreate`), a Service, the environment ConfigMap and a `helm test`
+smoke test. The Service exists only so the smoke test can reach `GET /health/ready` by name; nothing else routes to the
+bot. The optional Secret `market-maker-env` is created by the pipeline from the organization secret `MARKET_MAKER_ENV`
+and is never part of the chart; the pipeline also passes the image tag and digest.
