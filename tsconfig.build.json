@@ -1,0 +1,11 @@
+// Production build: src/ to dist/ as ES modules; tests stay out.
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "src",
+    "outDir": "dist",
+    "sourceMap": true
+  },
+  "include": ["src"]
+}
