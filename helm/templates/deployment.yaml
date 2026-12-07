@@ -1,81 +1,44 @@
+{{- $name := include "market-maker.fullname" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "market-maker.fullname" . }}
-  labels:
-    {{- include "market-maker.labels" . | nindent 4 }}
+  name: {{ $name }}
+  labels: {{- include "market-maker.labels" . | nindent 4 }}
 spec:
-  # Exactly one Pod (values.schema.json refuses another count), and Recreate stops the old Pod before the new one
-  # starts, so two bots never run at once.
   replicas: {{ .Values.replicaCount }}
-  strategy:
-    type: Recreate
-  selector:
-    matchLabels:
-      {{- include "market-maker.selectorLabels" . | nindent 6 }}
+  # One bot at a time: the schema pins replicaCount to 1, and Recreate removes the old Pod before the new one starts.
+  strategy: {type: Recreate}
   template:
     metadata:
-      labels:
-        {{- include "market-maker.selectorLabels" . | nindent 8 }}
       annotations:
-        # The environment is read only at start: a changed ConfigMap restarts the Pod.
+        # The settings are read at startup only, so a changed ConfigMap has to restart the Pod.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+      labels: {{- include "market-maker.selectorLabels" . | nindent 8 }}
     spec:
       automountServiceAccountToken: false
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1000
-        runAsGroup: 1000
-        seccompProfile:
-          type: RuntimeDefault
-      # The drain delay (at most 15 s) plus the 10 s a shutdown may take end inside this.
+      securityContext: {{- include "market-maker.podSecurityContext" 1000 | nindent 8 }}
+      # Longer than the largest drain delay (15 s) plus the 10 s a shutdown may take.
       terminationGracePeriodSeconds: 30
+      volumes:
+        - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
       containers:
         - name: market-maker
+          envFrom:
+            - configMapRef: {name: {{ $name }}}
+            - secretRef: {name: {{ .Values.existingSecret }}, optional: true}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}{{ with .Values.image.digest }}@{{ . }}{{ end }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
-            - name: http
-              containerPort: {{ .Values.service.port }}
-              protocol: TCP
-          envFrom:
-            - configMapRef:
-                name: {{ include "market-maker.fullname" . }}
-            - secretRef:
-                name: {{ .Values.existingSecret }}
-                optional: true
-          startupProbe:
-            httpGet:
-              path: {{ .Values.probes.startup.path }}
-              port: http
-            periodSeconds: {{ .Values.probes.startup.periodSeconds }}
-            timeoutSeconds: {{ .Values.probes.startup.timeoutSeconds }}
-            failureThreshold: {{ .Values.probes.startup.failureThreshold }}
-          readinessProbe:
-            httpGet:
-              path: {{ .Values.probes.readiness.path }}
-              port: http
-            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
-            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
-            failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
-          livenessProbe:
-            httpGet:
-              path: {{ .Values.probes.liveness.path }}
-              port: http
-            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
-            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
-            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
-          resources:
-            {{- toYaml .Values.resources | nindent 12 }}
-          securityContext:
-            {{- include "market-maker.containerSecurityContext" . | nindent 12 }}
+            - {name: http, containerPort: {{ .Values.service.port }}, protocol: TCP}
+          {{- range $probe, $kind := dict "startup" "startupProbe" "readiness" "readinessProbe" "liveness" "livenessProbe" }}
+          {{ $kind }}: {{- include "market-maker.probe" (get $.Values.probes $probe) | nindent 12 }}
+          {{- end }}
           volumeMounts:
-            - name: tmp
-              mountPath: /tmp
-      volumes:
-        - name: tmp
-          emptyDir:
-            sizeLimit: 16Mi
+            - {name: tmp, mountPath: /tmp}
+          securityContext: {{- include "market-maker.containerSecurityContext" . | nindent 12 }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+  selector:
+    matchLabels: {{- include "market-maker.selectorLabels" . | nindent 6 }}

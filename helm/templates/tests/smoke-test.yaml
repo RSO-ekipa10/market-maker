@@ -1,40 +1,26 @@
-# "helm test" after every deploy: readiness answers through the Service. It answers 200 unless the bot is shutting
-# down and checks no outside system, so a pass means the process is up and serving. A failure rolls the release back.
+{{- $name := include "market-maker.fullname" . -}}
+{{- $url := printf "http://%s:%v%s" $name .Values.service.port .Values.probes.readiness.path -}}
+# Runs on "helm test" after each deploy: fetches the readiness endpoint through the Service. Readiness is 200 unless the
+# bot is draining and touches nothing external, so success means the process is up. A failure rolls the release back.
 apiVersion: v1
 kind: Pod
 metadata:
-  name: {{ include "market-maker.fullname" . }}-smoke-test
-  labels:
-    {{- include "market-maker.labels" . | nindent 4 }}
-    app.kubernetes.io/component: smoke-test
+  name: {{ $name }}-smoke-test
   annotations:
     helm.sh/hook: test
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+  labels:
+    app.kubernetes.io/component: smoke-test
+    {{- include "market-maker.labels" . | nindent 4 }}
 spec:
-  restartPolicy: Never
   automountServiceAccountToken: false
-  securityContext:
-    runAsNonRoot: true
-    runAsUser: 65534
-    runAsGroup: 65534
-    seccompProfile:
-      type: RuntimeDefault
+  restartPolicy: Never
+  securityContext: {{- include "market-maker.podSecurityContext" 65534 | nindent 4 }}
   containers:
-    - name: smoke-test
-      image: {{ .Values.smokeTest.image }}
-      command:
-        - wget
-        - -q
-        - -T
-        - "5"
-        - -O
-        - "-"
-        - "http://{{ include "market-maker.fullname" . }}:{{ .Values.service.port }}{{ .Values.probes.readiness.path }}"
+    - image: {{ .Values.smokeTest.image }}
+      name: smoke-test
+      command: [wget, -q, -T, "5", -O, "-", {{ $url | quote }}]
       resources:
-        requests:
-          cpu: 10m
-          memory: 16Mi
-        limits:
-          memory: 32Mi
-      securityContext:
-        {{- include "market-maker.containerSecurityContext" . | nindent 8 }}
+        limits: {memory: 32Mi}
+        requests: {cpu: 10m, memory: 16Mi}
+      securityContext: {{- include "market-maker.containerSecurityContext" . | nindent 8 }}
