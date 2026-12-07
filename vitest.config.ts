@@ -1,21 +1,21 @@
 import { defineConfig } from "vitest/config";
 
-// One worker, one file at a time: keeps the suite light on a laptop.
 export default defineConfig({
   test: {
-    include: ["tests/**/*.test.ts"],
+    // A single worker running one file at a time keeps memory use low on a laptop.
     maxWorkers: 1,
     fileParallelism: false,
+    include: ["tests/**/*.test.ts"],
     reporters: ["default", "junit"],
     outputFile: { junit: "reports/junit.xml" },
     coverage: {
       provider: "v8",
-      include: ["src/**/*.ts"],
-      // The composition root and the interface-only file have no logic of their own to cover.
-      exclude: ["src/main.ts", "src/usecases/ports.ts"],
-      reporter: ["text", "lcov", "json-summary"],
       reportsDirectory: "coverage",
-      thresholds: { lines: 80, functions: 80, statements: 80 },
+      reporter: ["text", "lcov", "json-summary"],
+      include: ["src/**/*.ts"],
+      // Wiring only (main.ts) and types only (ports.ts): nothing to cover.
+      exclude: ["src/main.ts", "src/usecases/ports.ts"],
+      thresholds: { statements: 80, functions: 80, lines: 80 },
     },
   },
 });

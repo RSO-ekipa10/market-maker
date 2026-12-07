@@ -1,18 +1,18 @@
 {
   "name": "market-maker",
-  "description": "The market-maker bot of Chance.",
   "version": "0.1.0",
   "private": true,
+  "description": "The market-maker bot of Chance.",
   "type": "module",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
-    "lint": "eslint .",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "start": "node dist/main.js",
     "build": "tsc -p tsconfig.build.json",
-    "start": "node dist/main.js"
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint ."
   },
   "dependencies": {
     "fastify": "^5.12.8",
