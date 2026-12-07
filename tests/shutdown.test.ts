@@ -1,22 +1,27 @@
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SHUTDOWN_TIMEOUT_MS, createShutdown, registerShutdownSignals } from "../src/shutdown.js";
-import type { ShutdownSteps } from "../src/shutdown.js";
+import type { ShutdownOptions, ShutdownSteps } from "../src/shutdown.js";
 import { RecordingLogger } from "./support/fakes.js";
 
-function recordingSteps(overrides: Partial<ShutdownSteps> = {}) {
-  const calls: string[] = [];
+const NEVER_SETTLES = (): Promise<void> => new Promise<void>(() => undefined);
+
+/** A shutdown wired to steps that note their order, with the logger and exit spy exposed. */
+function arrange(options: Partial<Omit<ShutdownOptions, "logger" | "exit">> = {}, closeServer?: ShutdownSteps["closeServer"]) {
+  const order: string[] = [];
   const steps: ShutdownSteps = {
-    drain: () => {
-      calls.push("drain");
-    },
-    closeServer: () => {
-      calls.push("closeServer");
-      return Promise.resolve();
-    },
-    ...overrides,
+    drain: () => void order.push("drain"),
+    closeServer:
+      closeServer ??
+      (() => {
+        order.push("closeServer");
+        return Promise.resolve();
+      }),
   };
-  return { calls, steps };
+  const logger = new RecordingLogger();
+  const exit = vi.fn<(code: number) => void>();
+  const shutdown = createShutdown(steps, { logger, delayMs: 0, exit, ...options });
+  return { shutdown, order, logger, exit };
 }
 
 describe("createShutdown", () => {
@@ -27,75 +32,91 @@ describe("createShutdown", () => {
     vi.useRealTimers();
   });
 
-  it("drains first, waits the delay, closes the server and exits with 0", async () => {
-    const { calls, steps } = recordingSteps();
-    const exit = vi.fn();
-    const shutdown = createShutdown(steps, { logger: new RecordingLogger(), delayMs: 1000, exit });
-    const done = shutdown("SIGTERM");
-    expect(calls).toEqual(["drain"]);
+  it("drains at once, closes only after the delay, then exits cleanly", async () => {
+    const { shutdown, order, exit } = arrange({ delayMs: 1000 });
+
+    const finished = shutdown("SIGTERM");
     await vi.advanceTimersByTimeAsync(999);
-    expect(calls).toEqual(["drain"]);
+    expect(order).toEqual(["drain"]);
+
     await vi.advanceTimersByTimeAsync(1);
-    await done;
-    expect(calls).toEqual(["drain", "closeServer"]);
+    await finished;
+    expect(order).toEqual(["drain", "closeServer"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(0);
   });
 
-  it("logs the signal and the end of the shutdown", async () => {
-    const logger = new RecordingLogger();
-    const { steps } = recordingSteps();
-    await createShutdown(steps, { logger, delayMs: 0, exit: vi.fn() })("SIGINT");
+  it("logs which signal started it and that it stopped", async () => {
+    const { shutdown, logger } = arrange();
+
+    await shutdown("SIGINT");
+
     expect(logger.lines[0]).toMatchObject({ level: "info", fields: { signal: "SIGINT", delayMs: 0 } });
     expect(logger.messages("info")).toContain("Stopped");
   });
 
-  it("ignores a second signal", async () => {
-    const { calls, steps } = recordingSteps();
-    const exit = vi.fn();
-    const shutdown = createShutdown(steps, { logger: new RecordingLogger(), delayMs: 0, exit });
+  it("does nothing for a signal that arrives while it is running", async () => {
+    const { shutdown, order, exit } = arrange();
+
     await Promise.all([shutdown("SIGTERM"), shutdown("SIGINT")]);
-    expect(calls).toEqual(["drain", "closeServer"]);
+
+    expect(order).toEqual(["drain", "closeServer"]);
     expect(exit).toHaveBeenCalledTimes(1);
   });
 
-  it("exits with 1 when the close fails, and logs why", async () => {
-    const { steps } = recordingSteps({ closeServer: () => Promise.reject(new Error("stuck")) });
-    const exit = vi.fn();
-    const logger = new RecordingLogger();
-    await createShutdown(steps, { logger, delayMs: 0, exit })("SIGTERM");
+  it("exits 1 and logs the failure when closing the server rejects", async () => {
+    const { shutdown, exit, logger } = arrange({}, () => Promise.reject(new Error("stuck")));
+
+    await shutdown("SIGTERM");
+
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
     expect(logger.messages("error")).toEqual(["Shutdown failed"]);
   });
 
-  it("exits with 1 when the close takes longer than the timeout, counted after the delay", async () => {
-    const { steps } = recordingSteps({ closeServer: () => new Promise<void>(() => undefined) });
-    const exit = vi.fn();
-    void createShutdown(steps, { logger: new RecordingLogger(), delayMs: 500, exit })("SIGTERM");
+  it("gives up with exit 1 once the default timeout has passed since the delay ended", async () => {
+    const { shutdown, exit } = arrange({ delayMs: 500 }, NEVER_SETTLES);
+
+    void shutdown("SIGTERM");
     await vi.advanceTimersByTimeAsync(500 + SHUTDOWN_TIMEOUT_MS - 1);
     expect(exit).not.toHaveBeenCalled();
+
     await vi.advanceTimersByTimeAsync(1);
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 
-  it("takes the timeout from the options", async () => {
-    const { steps } = recordingSteps({ closeServer: () => new Promise<void>(() => undefined) });
-    const exit = vi.fn();
-    void createShutdown(steps, { logger: new RecordingLogger(), delayMs: 0, timeoutMs: 50, exit })("SIGTERM");
+  it("honours a custom timeout", async () => {
+    const { shutdown, exit, logger } = arrange({ timeoutMs: 50 }, NEVER_SETTLES);
+
+    void shutdown("SIGTERM");
     await vi.advanceTimersByTimeAsync(50);
+
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(logger.messages("error")).toEqual(["Shutdown took too long; exiting"]);
+  });
+
+  it("disarms the watchdog after a clean stop", async () => {
+    const { shutdown, exit } = arrange({ delayMs: 10 });
+
+    const finished = shutdown("SIGTERM");
+    await vi.advanceTimersByTimeAsync(10);
+    await finished;
+    await vi.advanceTimersByTimeAsync(SHUTDOWN_TIMEOUT_MS * 2);
+
+    expect(exit).toHaveBeenCalledExactlyOnceWith(0);
   });
 });
 
 describe("registerShutdownSignals", () => {
-  it("runs the shutdown on SIGTERM and SIGINT and keeps listening", () => {
-    const target = new EventEmitter();
-    const shutdown = vi.fn(() => Promise.resolve());
-    registerShutdownSignals(shutdown, target);
-    target.emit("SIGTERM");
-    target.emit("SIGINT");
-    expect(shutdown).toHaveBeenCalledWith("SIGTERM");
-    expect(shutdown).toHaveBeenCalledWith("SIGINT");
-    expect(target.listenerCount("SIGTERM")).toBe(1);
-    expect(target.listenerCount("SIGINT")).toBe(1);
+  it("forwards SIGTERM and SIGINT by name, without removing its listeners", () => {
+    const process = new EventEmitter();
+    const shutdown = vi.fn((_signal: string) => Promise.resolve());
+
+    registerShutdownSignals(shutdown, process);
+    process.emit("SIGTERM");
+    process.emit("SIGINT");
+    process.emit("SIGTERM");
+
+    expect(shutdown.mock.calls.map(([signal]) => signal)).toEqual(["SIGTERM", "SIGINT", "SIGTERM"]);
+    expect(process.listenerCount("SIGTERM")).toBe(1);
+    expect(process.listenerCount("SIGINT")).toBe(1);
   });
 });
