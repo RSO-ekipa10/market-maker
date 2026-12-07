@@ -1,50 +1,54 @@
 import { ConfigError, loadConfig } from "./config.js";
+import type { Config } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { buildHealthApp } from "./web/health-app.js";
-import type { BrokerState } from "./web/health-app.js";
 
-// Composition root: configuration -> logger -> health server -> shutdown. Nothing else wires things together.
+// Composition root: the only place that builds the pieces and connects them.
 
-async function main(): Promise<void> {
-  let config;
+/** Startup failures happen before the logger exists, so they go to stderr. */
+function abort(message: string): never {
+  console.error(message);
+  return process.exit(1);
+}
+
+function readConfig(): Config {
   try {
-    config = loadConfig();
+    return loadConfig();
   } catch (error) {
-    if (error instanceof ConfigError) {
-      console.error(error.message);
-      process.exit(1);
-    }
+    if (error instanceof ConfigError) abort(error.message);
     throw error;
   }
-  const logger = createLogger(config.logLevel);
-  logger.info({ appEnv: config.appEnv }, "Starting market-maker");
+}
 
-  // True from the first SIGTERM on; the readiness probe reads it.
-  let shuttingDown = false;
+async function start(): Promise<void> {
+  const config = readConfig();
+  const log = createLogger(config.logLevel);
+  log.info({ appEnv: config.appEnv }, "Starting market-maker");
 
-  const app = buildHealthApp({
-    logger,
+  let draining = false;
+  const server = buildHealthApp({
+    logger: log,
     checks: {
-      brokerState: (): BrokerState => "not_configured",
-      isDraining: () => shuttingDown,
+      // No broker is wired yet.
+      brokerState: () => "not_configured",
+      isDraining: () => draining,
     },
   });
-  await app.listen({ host: "0.0.0.0", port: config.port });
+  await server.listen({ host: "0.0.0.0", port: config.port });
 
   const shutdown = createShutdown(
     {
       drain: () => {
-        shuttingDown = true;
+        draining = true;
       },
-      closeServer: () => app.close(),
+      closeServer: () => server.close(),
     },
-    { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
+    { logger: log, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
   );
   registerShutdownSignals(shutdown);
 }
 
-main().catch((error: unknown) => {
-  console.error("market-maker failed to start:", error instanceof Error ? error.message : error);
-  process.exit(1);
+start().catch((error: unknown) => {
+  abort(`market-maker failed to start: ${error instanceof Error ? error.message : String(error)}`);
 });

@@ -1,88 +1,93 @@
 import { STATUS_CODES } from "node:http";
 import Fastify from "fastify";
 import type { FastifyBaseLogger, FastifyError, FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { Logger as PinoLogger } from "pino";
+import type { Logger } from "pino";
 
-// The only HTTP surface: the three Kubernetes probes. Nothing routes requests to the bot, so there is no
-// authentication; every other path is a 404 problem.
+// Only the three Kubernetes probes are served; nothing routes user traffic to the bot, so there is no authentication
+// and every other path gets a 404 problem.
 
 export type BrokerState = "connected" | "disconnected" | "not_configured";
 
 export interface HealthChecks {
-  /** Connection to the message broker, as reported by readiness; `not_configured` while there is none. */
+  /** State of the broker connection shown by readiness; `not_configured` while no broker is wired. */
   brokerState(): BrokerState;
-  /** True from SIGTERM on: readiness then answers 503 while the work in hand finishes. */
+  /** True once SIGTERM arrived: readiness then answers 503 while running work finishes. */
   isDraining(): boolean;
 }
 
 export interface HealthAppDeps {
-  logger: PinoLogger;
+  logger: Logger;
   checks: HealthChecks;
 }
 
 export const PROBLEM_CONTENT_TYPE = "application/problem+json";
 
-function sendProblem(request: FastifyRequest, reply: FastifyReply, status: number, code: string, detail: string): FastifyReply {
-  return reply
-    .code(status)
-    .type(PROBLEM_CONTENT_TYPE)
-    .send({
-      type: `urn:chance:problem:${code.replaceAll("_", "-")}`,
-      title: STATUS_CODES[status] ?? "Error",
-      status,
-      detail,
-      instance: request.url.split("?")[0] ?? request.url,
-      code,
-    });
+const PROBE_PATHS = { startup: "/health/startup", ready: "/health/ready", live: "/health/live" } as const;
+
+/** Problem body in the shape of RFC 9457; `code` is the machine-readable snake_case name. */
+function problemBody(url: string, status: number, code: string, detail: string) {
+  return {
+    type: `urn:chance:problem:${code.replaceAll("_", "-")}`,
+    title: STATUS_CODES[status] ?? "Error",
+    status,
+    detail,
+    instance: url.split("?")[0] ?? url,
+    code,
+  };
 }
 
+function reject(request: FastifyRequest, reply: FastifyReply, status: number, code: string, detail: string): FastifyReply {
+  return reply.code(status).type(PROBLEM_CONTENT_TYPE).send(problemBody(request.url, status, code, detail));
+}
+
+const isClientError = (status: unknown): status is number => typeof status === "number" && status >= 400 && status < 500;
+
 /**
- * Builds the Fastify application without starting it (tests use app.inject).
+ * Creates the Fastify app without listening (tests drive it with app.inject).
  *
- * - `/health/startup`: up once the server listens.
- * - `/health/ready`: 503 `shutting_down` while draining, else 200 `{status: "up", broker}`. The broker state is
- *   reported, never a reason for 503: a broker restart must not fail the smoke test or stall a rollout.
- * - `/health/live`: up while the process answers; checks nothing, so no outside outage restarts the Pod.
+ * - `/health/startup`: up as soon as the server answers.
+ * - `/health/ready`: 503 `shutting_down` while draining, otherwise 200 with the broker state. The state is reported
+ *   but never fails the probe, so a broker restart cannot stall a rollout or the smoke test.
+ * - `/health/live`: up while the process answers; it checks nothing, so no outage elsewhere restarts the Pod.
  */
-export function buildHealthApp(deps: HealthAppDeps): FastifyInstance {
-  const { checks } = deps;
-  const logger: FastifyBaseLogger = deps.logger;
+export function buildHealthApp({ logger, checks }: HealthAppDeps): FastifyInstance {
+  // Typed as Fastify's base logger so the returned instance has the plain FastifyInstance type.
+  const requestLogger: FastifyBaseLogger = logger;
   const app: FastifyInstance = Fastify({
-    loggerInstance: logger,
+    loggerInstance: requestLogger,
     exposeHeadRoutes: false,
-    // Fastify raises these (a malformed URL) before any route matches.
-    frameworkErrors: (error: FastifyError, request: FastifyRequest, reply: FastifyReply) => {
-      const status = typeof error.statusCode === "number" && error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : 400;
-      sendProblem(request, reply, status, "bad_request", "The request URL is invalid");
+    // Errors Fastify raises before routing, such as a malformed URL.
+    frameworkErrors: (error: FastifyError, request, reply) => {
+      const status = isClientError(error.statusCode) ? error.statusCode : 400;
+      reject(request, reply, status, "bad_request", "The request URL is invalid");
     },
   });
 
-  // Probes run every few seconds: log only their problems.
-  const probe = { logLevel: "warn" } as const;
+  // Kubelet polls every few seconds, so successful probes stay out of the log.
+  const quiet = { logLevel: "warn" } as const;
 
-  app.get("/health/startup", probe, () => ({ status: "up" }));
-
-  app.get("/health/ready", probe, (request, reply) => {
-    if (checks.isDraining()) return sendProblem(request, reply, 503, "shutting_down", "The service is shutting down");
-    let broker: BrokerState;
+  const readBroker = (log: FastifyRequest["log"]): BrokerState => {
     try {
-      broker = checks.brokerState();
+      return checks.brokerState();
     } catch (error) {
-      request.log.warn({ err: error }, "The broker state could not be read");
-      broker = "disconnected";
+      log.warn({ err: error }, "The broker state could not be read");
+      return "disconnected";
     }
-    return { status: "up", broker };
+  };
+
+  app.get(PROBE_PATHS.startup, quiet, () => ({ status: "up" }));
+  app.get(PROBE_PATHS.live, quiet, () => ({ status: "up" }));
+  app.get(PROBE_PATHS.ready, quiet, (request, reply) => {
+    if (checks.isDraining()) return reject(request, reply, 503, "shutting_down", "The service is shutting down");
+    return { status: "up", broker: readBroker(request.log) };
   });
 
-  app.get("/health/live", probe, () => ({ status: "up" }));
-
-  app.setNotFoundHandler((request, reply) => sendProblem(request, reply, 404, "not_found", "No such resource"));
+  app.setNotFoundHandler((request, reply) => reject(request, reply, 404, "not_found", "No such resource"));
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
-    const status = typeof error.statusCode === "number" ? error.statusCode : 500;
-    if (status >= 400 && status < 500) return sendProblem(request, reply, status, "bad_request", "The request is invalid");
+    if (isClientError(error.statusCode)) return reject(request, reply, error.statusCode, "bad_request", "The request is invalid");
     request.log.error({ err: error }, "Unhandled error");
-    return sendProblem(request, reply, 500, "internal_error", "The service failed to handle the request");
+    return reject(request, reply, 500, "internal_error", "The service failed to handle the request");
   });
 
   return app;
