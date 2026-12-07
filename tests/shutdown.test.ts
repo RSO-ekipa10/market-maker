@@ -36,6 +36,7 @@ describe("createShutdown", () => {
     const { shutdown, order, exit } = arrange({ delayMs: 1000 });
 
     const finished = shutdown("SIGTERM");
+    expect(order).toEqual(["drain"]);
     await vi.advanceTimersByTimeAsync(999);
     expect(order).toEqual(["drain"]);
 

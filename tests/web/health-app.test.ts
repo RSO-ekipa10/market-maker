@@ -122,7 +122,7 @@ describe("requests outside the probes", () => {
     const response = await get(url);
 
     expectProblem(response, 404);
-    expect(response.json()).toMatchObject({ type: "urn:chance:problem:not-found", title: "Not Found", code: "not_found", instance: url });
+    expect(response.json()).toMatchObject({ type: "urn:chance:problem:not-found", title: "Not Found", status: 404, code: "not_found", instance: url });
   });
 
   it.each(["POST", "PUT", "PATCH", "DELETE", "HEAD"] as const)("%s is not served on any probe path", async (method) => {
@@ -137,7 +137,7 @@ describe("requests outside the probes", () => {
     const response = await get("/health/%zz");
 
     expectProblem(response, 400);
-    expect(response.json()).toMatchObject({ code: "bad_request", detail: "The request URL is invalid" });
+    expect(response.json()).toMatchObject({ status: 400, code: "bad_request", detail: "The request URL is invalid" });
   });
 
   it("hides the cause of an unexpected failure behind a fixed 500 problem and logs it", async () => {
@@ -149,7 +149,7 @@ describe("requests outside the probes", () => {
     const response = await get("/health/ready");
 
     expectProblem(response, 500);
-    expect(response.json()).toMatchObject({ code: "internal_error", detail: "The service failed to handle the request" });
+    expect(response.json()).toMatchObject({ status: 500, code: "internal_error", detail: "The service failed to handle the request" });
     expect(response.body).not.toContain("secret detail");
     expect(logMessages(PINO_ERROR)).toContain("Unhandled error");
   });
