@@ -1,76 +1,96 @@
 import { Writable } from "node:stream";
 import { pino } from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildHealthApp } from "../../src/web/health-app.js";
+import { PROBLEM_CONTENT_TYPE, buildHealthApp } from "../../src/web/health-app.js";
 import type { BrokerState, HealthChecks } from "../../src/web/health-app.js";
 
-class Checks implements HealthChecks {
+type LogRecord = Record<string, unknown>;
+
+const PINO_WARN = 40;
+const PINO_ERROR = 50;
+const PROBES = ["/health/startup", "/health/ready", "/health/live"] as const;
+
+/** Health checks whose answers the test sets, and whose calls it can count. */
+class StubChecks implements HealthChecks {
   broker: BrokerState = "connected";
   draining = false;
   readonly brokerState = vi.fn((): BrokerState => this.broker);
   readonly isDraining = vi.fn((): boolean => this.draining);
 }
 
-const open: Array<{ close(): Promise<unknown> }> = [];
+const started: Array<{ close(): Promise<unknown> }> = [];
+
 afterEach(async () => {
-  for (const app of open.splice(0)) await app.close();
+  await Promise.all(started.splice(0).map((app) => app.close()));
 });
 
-function harness(checks = new Checks()) {
-  const lines: Array<Record<string, unknown>> = [];
-  const destination = new Writable({
-    write(chunk: Buffer, _encoding, done) {
-      lines.push(JSON.parse(chunk.toString("utf8")) as Record<string, unknown>);
-      done();
+function setup() {
+  const checks = new StubChecks();
+  const logged: LogRecord[] = [];
+  const sink = new Writable({
+    write(chunk: Buffer, _encoding, callback) {
+      logged.push(JSON.parse(chunk.toString("utf8")) as LogRecord);
+      callback();
     },
   });
-  const app = buildHealthApp({ logger: pino({ level: "info" }, destination), checks });
-  open.push(app);
-  return { app, checks, lines };
+  const app = buildHealthApp({ logger: pino({ level: "info" }, sink), checks });
+  started.push(app);
+  const get = (url: string) => app.inject({ method: "GET", url });
+  const logMessages = (level: number) => logged.filter((record) => record["level"] === level).map((record) => record["msg"]);
+  return { app, checks, get, logged, logMessages };
 }
 
-const get = (app: ReturnType<typeof harness>["app"], url: string) => app.inject({ method: "GET", url });
+function expectProblem(response: { statusCode: number; headers: Record<string, unknown> }, status: number): void {
+  expect(response.statusCode).toBe(status);
+  expect(String(response.headers["content-type"])).toContain(PROBLEM_CONTENT_TYPE);
+}
 
-describe("/health/startup", () => {
-  it("is up whatever the broker and the drain say, and asks neither", async () => {
-    const { app, checks } = harness();
+describe("startup and liveness probes", () => {
+  it.each(["/health/startup", "/health/live"])("%s answers up without consulting any check", async (url) => {
+    const { checks, get } = setup();
     checks.broker = "disconnected";
     checks.draining = true;
-    const answer = await get(app, "/health/startup");
-    expect(answer.statusCode).toBe(200);
-    expect(answer.json()).toEqual({ status: "up" });
+
+    const response = await get(url);
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ status: "up" });
     expect(checks.brokerState).not.toHaveBeenCalled();
     expect(checks.isDraining).not.toHaveBeenCalled();
   });
 });
 
-describe("/health/ready", () => {
-  it.each<BrokerState>(["connected", "disconnected", "not_configured"])("answers 200 and reports the broker state %s", async (broker) => {
-    const { app, checks } = harness();
+describe("readiness probe", () => {
+  it.each<BrokerState>(["connected", "disconnected", "not_configured"])("is 200 with the broker %s", async (broker) => {
+    const { checks, get } = setup();
     checks.broker = broker;
-    const answer = await get(app, "/health/ready");
-    expect(answer.statusCode).toBe(200);
-    expect(answer.json()).toEqual({ status: "up", broker });
+
+    const response = await get("/health/ready");
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ status: "up", broker });
   });
 
-  it("reads the broker state at every probe", async () => {
-    const { app, checks } = harness();
+  it("follows the broker state from one probe to the next", async () => {
+    const { checks, get } = setup();
+    const seen: unknown[] = [];
     for (const broker of ["connected", "disconnected", "connected"] as const) {
       checks.broker = broker;
-      expect((await get(app, "/health/ready")).json()).toMatchObject({ broker });
+      seen.push((await get("/health/ready")).json<{ broker: string }>().broker);
     }
+    expect(seen).toEqual(["connected", "disconnected", "connected"]);
   });
 
-  it("answers 503 problem+json while draining, without asking the broker", async () => {
-    const { app, checks } = harness();
-    expect((await get(app, "/health/ready")).statusCode).toBe(200);
-
-    checks.draining = true;
+  it("turns into a 503 problem once draining, and leaves the broker alone", async () => {
+    const { checks, get } = setup();
+    expect((await get("/health/ready")).statusCode).toBe(200);
     checks.brokerState.mockClear();
-    const answer = await get(app, "/health/ready?probe=kubelet");
-    expect(answer.statusCode).toBe(503);
-    expect(answer.headers["content-type"]).toContain("application/problem+json");
-    expect(answer.json()).toEqual({
+    checks.draining = true;
+
+    const response = await get("/health/ready?probe=kubelet");
+
+    expectProblem(response, 503);
+    expect(response.json()).toEqual({
       type: "urn:chance:problem:shutting-down",
       title: "Service Unavailable",
       status: 503,
@@ -81,81 +101,70 @@ describe("/health/ready", () => {
     expect(checks.brokerState).not.toHaveBeenCalled();
   });
 
-  it("reports the broker as disconnected, and logs it, when its state cannot be read", async () => {
-    const { app, checks, lines } = harness();
+  it("falls back to disconnected and warns when the broker state throws", async () => {
+    const { checks, get, logMessages } = setup();
     checks.brokerState.mockImplementationOnce(() => {
       throw new Error("state unavailable");
     });
-    const answer = await get(app, "/health/ready");
-    expect(answer.statusCode).toBe(200);
-    expect(answer.json()).toEqual({ status: "up", broker: "disconnected" });
-    expect(lines.filter((line) => line["level"] === 40).map((line) => line["msg"])).toEqual(["The broker state could not be read"]);
+
+    const response = await get("/health/ready");
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ status: "up", broker: "disconnected" });
+    expect(logMessages(PINO_WARN)).toEqual(["The broker state could not be read"]);
   });
 });
 
-describe("/health/live", () => {
-  it("is up and checks nothing: no outside outage restarts the Pod", async () => {
-    const { app, checks } = harness();
-    checks.broker = "disconnected";
-    checks.draining = true;
-    const answer = await get(app, "/health/live");
-    expect(answer.statusCode).toBe(200);
-    expect(answer.json()).toEqual({ status: "up" });
-    expect(checks.brokerState).not.toHaveBeenCalled();
-    expect(checks.isDraining).not.toHaveBeenCalled();
-  });
-});
+describe("requests outside the probes", () => {
+  it.each(["/", "/health", "/health/", "/health/other", "/metrics", "/health/ready/extra"])("GET %s is a 404 problem", async (url) => {
+    const { get } = setup();
 
-describe("everything else", () => {
-  it.each(["/", "/health", "/health/", "/health/other", "/metrics", "/health/ready/extra"])("answers 404 problem+json for GET %s", async (url) => {
-    const { app } = harness();
-    const answer = await get(app, url);
-    expect(answer.statusCode).toBe(404);
-    expect(answer.headers["content-type"]).toContain("application/problem+json");
-    expect(answer.json()).toMatchObject({ type: "urn:chance:problem:not-found", title: "Not Found", status: 404, code: "not_found", instance: url });
+    const response = await get(url);
+
+    expectProblem(response, 404);
+    expect(response.json()).toMatchObject({ type: "urn:chance:problem:not-found", title: "Not Found", status: 404, code: "not_found", instance: url });
   });
 
-  it.each(["POST", "PUT", "PATCH", "DELETE", "HEAD"] as const)("serves no %s on a probe path", async (method) => {
-    const { app } = harness();
-    for (const url of ["/health/startup", "/health/ready", "/health/live"]) {
-      expect((await app.inject({ method, url })).statusCode).toBe(404);
-    }
+  it.each(["POST", "PUT", "PATCH", "DELETE", "HEAD"] as const)("%s is not served on any probe path", async (method) => {
+    const { app } = setup();
+    const statuses = await Promise.all(PROBES.map(async (url) => (await app.inject({ method, url })).statusCode));
+    expect(statuses).toEqual([404, 404, 404]);
   });
 
-  it("answers a malformed URL with a 400 problem, not Fastify's own body", async () => {
-    const { app } = harness();
-    const answer = await get(app, "/health/%zz");
-    expect(answer.statusCode).toBe(400);
-    expect(answer.headers["content-type"]).toContain("application/problem+json");
-    expect(answer.json()).toMatchObject({ status: 400, code: "bad_request", detail: "The request URL is invalid" });
+  it("reports a malformed URL as a 400 problem instead of Fastify's default body", async () => {
+    const { get } = setup();
+
+    const response = await get("/health/%zz");
+
+    expectProblem(response, 400);
+    expect(response.json()).toMatchObject({ status: 400, code: "bad_request", detail: "The request URL is invalid" });
   });
 
-  it("answers an unexpected failure with a fixed 500 problem, and logs the error", async () => {
-    const { app, checks, lines } = harness();
+  it("hides the cause of an unexpected failure behind a fixed 500 problem and logs it", async () => {
+    const { checks, get, logMessages } = setup();
     checks.isDraining.mockImplementationOnce(() => {
       throw new Error("secret detail of the failure");
     });
-    const answer = await get(app, "/health/ready");
-    expect(answer.statusCode).toBe(500);
-    expect(answer.headers["content-type"]).toContain("application/problem+json");
-    expect(answer.json()).toMatchObject({ status: 500, code: "internal_error", detail: "The service failed to handle the request" });
-    expect(answer.body).not.toContain("secret detail");
-    expect(lines.some((line) => line["level"] === 50 && line["msg"] === "Unhandled error")).toBe(true);
+
+    const response = await get("/health/ready");
+
+    expectProblem(response, 500);
+    expect(response.json()).toMatchObject({ status: 500, code: "internal_error", detail: "The service failed to handle the request" });
+    expect(response.body).not.toContain("secret detail");
+    expect(logMessages(PINO_ERROR)).toContain("Unhandled error");
   });
 });
 
-describe("logging", () => {
-  it("keeps healthy probes out of the log", async () => {
-    const { app, lines } = harness();
-    for (let i = 0; i < 3; i += 1) {
-      for (const probe of ["startup", "ready", "live"]) await get(app, `/health/${probe}`);
-    }
-    expect(lines).toEqual([]);
+describe("request logging", () => {
+  it("stays silent for successful probes", async () => {
+    const { get, logged } = setup();
+    for (let round = 0; round < 3; round += 1) await Promise.all(PROBES.map(get));
+    expect(logged).toEqual([]);
   });
 
-  it("logs a request to any other path", async () => {
-    const { app, lines } = harness();
-    await get(app, "/other");
-    expect(lines.length).toBeGreaterThan(0);
+  it("writes entries for other paths", async () => {
+    const { get, logged } = setup();
+    await get("/somewhere-else");
+    expect(logged).not.toHaveLength(0);
   });
 });

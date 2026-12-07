@@ -1,3 +1,4 @@
+{{- /* PORT always follows service.port; the schema refuses it under env. */ -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,6 +7,6 @@ metadata:
     {{- include "market-maker.labels" . | nindent 4 }}
 data:
   PORT: {{ .Values.service.port | quote }}
-  {{- range $key, $value := .Values.env }}
-  {{ $key }}: {{ $value | quote }}
+  {{- range $name, $setting := .Values.env }}
+  {{ $name }}: {{ $setting | quote }}
   {{- end }}
