@@ -67,13 +67,17 @@ export interface RuntimeSettings {
   quoting: QuotingSettings;
 }
 
-/** The keys a runtime file may set; any other key in it is reported and ignored. */
-export const RUNTIME_KEYS = ["LOG_LEVEL", "QUOTING_ENABLED", "SPREAD_MICRO", "LEVELS"] as const;
+/** Bounds of RECHECK_INTERVAL_MS: below 5 s the check would only load trading, above 10 min a market waits too long for its offers. */
+export const MIN_RECHECK_INTERVAL_MS = 5000;
+export const MAX_RECHECK_INTERVAL_MS = 600_000;
 
-/** Spread 0.02 (the least pricing.ts allows), three levels per side. */
+/** The keys a runtime file may set; any other key in it is reported and ignored. */
+export const RUNTIME_KEYS = ["LOG_LEVEL", "QUOTING_ENABLED", "SPREAD_MICRO", "LEVELS", "RECHECK_INTERVAL_MS"] as const;
+
+/** Spread 0.02 (the least pricing.ts allows), three levels per side, a check every 30 s. */
 export const DEFAULT_RUNTIME_SETTINGS: RuntimeSettings = {
   logLevel: "info",
-  quoting: { enabled: true, spreadMicro: 20_000, levels: 3 },
+  quoting: { enabled: true, spreadMicro: 20_000, levels: 3, recheckIntervalMs: 30_000 },
 };
 
 export class ConfigError extends Error {
@@ -157,6 +161,13 @@ class EnvReader {
         enabled: this.boolean("QUOTING_ENABLED", base.quoting.enabled, false),
         spreadMicro: this.integer("SPREAD_MICRO", base.quoting.spreadMicro, SPREAD_MICRO_MIN, SPREAD_MICRO_MAX, inForce.quoting.spreadMicro),
         levels: this.integer("LEVELS", base.quoting.levels, 1, LEVELS_MAX, inForce.quoting.levels),
+        recheckIntervalMs: this.integer(
+          "RECHECK_INTERVAL_MS",
+          base.quoting.recheckIntervalMs,
+          MIN_RECHECK_INTERVAL_MS,
+          MAX_RECHECK_INTERVAL_MS,
+          inForce.quoting.recheckIntervalMs,
+        ),
       },
     };
   }

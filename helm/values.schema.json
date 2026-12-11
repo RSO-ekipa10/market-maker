@@ -60,7 +60,8 @@
         "LOG_LEVEL": { "enum": ["fatal", "error", "warn", "info", "debug", "trace", "silent"], "type": "string" },
         "QUOTING_ENABLED": { "enum": ["true", "false"], "type": "string", "description": "The kill switch. Anything but true or false stops quoting in the bot, so the chart refuses it." },
         "SPREAD_MICRO": { "type": "string", "pattern": "^(2[0-9]{4}|[3-9][0-9]{4}|1[0-9]{5}|200000)$", "description": "20000 to 200000, in microcredits per share" },
-        "LEVELS": { "type": "string", "pattern": "^([1-9]|10)$", "description": "1 to 10" }
+        "LEVELS": { "type": "string", "pattern": "^([1-9]|10)$", "description": "1 to 10" },
+        "RECHECK_INTERVAL_MS": { "type": "string", "pattern": "^([5-9][0-9]{3}|[1-9][0-9]{4}|[1-5][0-9]{5}|600000)$", "description": "5000 to 600000, in milliseconds" }
       }
     },
     "trading": {

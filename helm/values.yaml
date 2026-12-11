@@ -53,6 +53,9 @@ runtime:
   # The kill switch: "false" stops every call to trading, and the offers already resting stay and keep filling. A wrong or
   # empty value stops quoting as well.
   QUOTING_ENABLED: "true"
+  # Milliseconds between the end of one check of every open market and the start of the next, 5000 to 600000. A market
+  # that is new or whose offers are out of date is quoted again within about this long.
+  RECHECK_INTERVAL_MS: "30000"
   LOG_LEVEL: info
 
 # Secret that carries the settings kept out of values: MARKET_MAKER_CLIENT_SECRET, the secret of the Keycloak client

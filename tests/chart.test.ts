@@ -69,12 +69,14 @@ describe("the runtime file", () => {
 
   it("holds values that the bot itself accepts at startup, and the schema refuses what the bot refuses", () => {
     expect(() => loadConfig({ TRADING_URL: "http://t:1", KEYCLOAK_URL: "http://k:1", KEYCLOAK_REALM: "r", MARKET_MAKER_CLIENT_SECRET: "x", ...values.runtime })).not.toThrow(); // hooks:allow test value
-    const { SPREAD_MICRO, LEVELS, QUOTING_ENABLED, LOG_LEVEL } = schema.properties.runtime.properties;
+    const { SPREAD_MICRO, LEVELS, RECHECK_INTERVAL_MS, QUOTING_ENABLED, LOG_LEVEL } = schema.properties.runtime.properties;
     const accepts = (rule: { pattern?: string }, value: string): boolean => new RegExp(rule.pattern ?? "").test(value);
     expect(["20000", "200000", "99999"].map((value) => accepts(SPREAD_MICRO!, value))).toEqual([true, true, true]);
     expect(["19999", "200001", "0.02", ""].map((value) => accepts(SPREAD_MICRO!, value))).toEqual([false, false, false, false]);
     expect(["1", "10"].every((value) => accepts(LEVELS!, value))).toBe(true);
     expect(["0", "11", "03"].some((value) => accepts(LEVELS!, value))).toBe(false);
+    expect(["5000", "30000", "99999", "100000", "600000"].every((value) => accepts(RECHECK_INTERVAL_MS!, value))).toBe(true);
+    expect(["4999", "600001", "0500", "1e4", ""].some((value) => accepts(RECHECK_INTERVAL_MS!, value))).toBe(false);
     expect(QUOTING_ENABLED!.enum).toEqual(["true", "false"]);
     expect(LOG_LEVEL!.enum).toContain("info");
   });

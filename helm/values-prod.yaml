@@ -4,7 +4,7 @@ replicaCount: 1
 env: {APP_ENV: production}
 
 # Written out, so a change of a runtime key is a reviewed line of this file.
-runtime: {SPREAD_MICRO: "20000", LEVELS: "3", QUOTING_ENABLED: "true", LOG_LEVEL: info}
+runtime: {SPREAD_MICRO: "20000", LEVELS: "3", QUOTING_ENABLED: "true", RECHECK_INTERVAL_MS: "30000", LOG_LEVEL: info}
 
 resources:
   limits: {memory: 256Mi}

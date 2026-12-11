@@ -6,9 +6,9 @@ import { TradingContractViolation } from "../../usecases/errors.js";
 import type { OpenMarketsPage } from "../../usecases/ports.js";
 
 // Trading's answers, read strictly against contracts/outgoing/trading-bot.openapi.yaml. A violation names the field and
-// what is wrong with it, never the value: it lands in logs and in a nak, and a body can hold anything. Fields the
-// contract does not know are ignored, so a new optional field at trading cannot stop the bot. Ids are lower-cased, as
-// the event reader does it, so the market of an event and the market of a book compare equal.
+// what is wrong with it, never the value: it lands in logs, and a body can hold anything. Fields the contract does
+// not know are ignored, so a new optional field at trading cannot stop the bot. Ids are lower-cased, so the same id
+// compares equal wherever it comes from.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** RFC 3339 date-time with a zone, what `format: date-time` means. */

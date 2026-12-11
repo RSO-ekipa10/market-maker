@@ -23,10 +23,12 @@ export type Delay = { sleep: (ms: number) => Promise<void> };
 /** A number in [0, 1). Only the jitter of a wait draws from it. */
 export type Random = { next: () => number };
 
-/** The settings that may change while the bot runs: read at the start of every quote run. */
+/** The settings that may change while the bot runs: read at the start of every quote run, and the interval before every wait. */
 export interface QuotingSettings extends PricingSettings {
   /** The kill switch. Off, the bot makes no call to trading; the offers already resting stay and keep filling. */
   enabled: boolean;
+  /** The pause between the end of one check of all open markets and the start of the next. */
+  recheckIntervalMs: number;
 }
 
 export type QuotingSettingsSource = { current: () => QuotingSettings };
