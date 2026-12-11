@@ -1,8 +1,8 @@
 # market-maker
 
 The market-maker bot of **Chance**: a stateless Node.js service (TypeScript, Fastify) without a user interface and
-without a database. So far it has the service skeleton: typed configuration, the health probes, structured logs and a
-graceful shutdown.
+without a database. So far it has the service skeleton (typed configuration, the health probes, structured logs, a
+graceful shutdown) and the pricing of its offers.
 
 ## Configuration
 
@@ -27,6 +27,51 @@ value is invalid, and never prints a value. The source of truth is [`src/config.
 
 The broker state is reported and never turned into a `503`, so a broker restart cannot stall a rollout. Any other path
 is a `404` problem (`application/problem+json`).
+
+## Pricing
+
+The offers come from a constant-product curve, defined in ADR-057. The code is pure and has no I/O: the functions of
+[`src/domain/pricing.ts`](src/domain/pricing.ts), [`offers.ts`](src/domain/offers.ts) and
+[`book.ts`](src/domain/book.ts), and every quantity is an exact integer.
+
+**The curve.** The bot treats its YES and NO shares as a pool. Credits it holds count as pairs it can still create, so
+each side of the pool is its shares plus its credits. With `y` for YES and `n` for NO:
+
+    YES price = n / (y + n)        NO price = 1 - YES price
+
+A YES buy never lowers the YES price and a NO buy never raises it.
+
+**The starting price.** The creator funds the market (say 5000 credits) and picks a starting price. At 0.50 the bot holds
+5000 YES and 5000 NO, so the YES price is 5000 / 10000. At 0.60 the pool needs less YES than NO, so the bot **holds
+back** 1666.67 of its YES shares: they are never offered and go back to the creator at settlement. The pool is then
+3333.33 YES and 5000 NO, and the price is 5000 / 8333.33 = 0.60. The held-back amount follows from the funding and the
+starting price, which every book carries, so the bot remembers nothing. The price starts at the creator's price for
+every funding of at least 1 credit and every price on the 0.01 grid.
+
+**The ladder.** Each side gets up to `levels` offers, one 0.01 step apart. The cheapest sits half the spread above the
+side's price, rounded up to the grid, and each next level is a step dearer. A level offers what the curve sells while
+that side's price moves across its step (rounded down), and a side never offers more than its pool. A level above 0.99
+is dropped, never clamped.
+
+**Example.** 5000 credits at 0.50 with a spread of 0.02 and 3 levels give YES and NO at 0.51, 0.52 and 0.53, about 200
+shares on each level.
+
+**The spread has a floor of 0.02.** Half the spread is then at least one step, so every level costs at least what the
+curve asks at the top of its step. Whatever is bought before the next quote, `y x n` stays at or above its value at that
+quote, and a pair of one YES and one NO share bought from the bot costs at least 1 credit. A narrower spread would sell
+the cheapest level below the curve, and a buyer alternating YES and NO between two quotes could get pairs for less. The
+tests include that round trip at the floor.
+
+**The edges.** A side has offers only while its cheapest price is at most 0.99. With the default spread a market at 0.99
+has no YES offers and one at 0.98 has a single YES level (mirrored at 0.01 and 0.02 for NO).
+
+**How many levels.** `levels` (1 to 10) is an upper bound. Every book carries trading's current limit per side,
+`maxOffersPerSide`, and the bot quotes the smaller of the two, cheapest levels first, so a list is never refused for
+having too many offers.
+
+**Units (ADR-055).** Credits and shares are integers in micro-units, prices are microcredits per share on the 0.01 grid
+(10 000 to 990 000), and a pair is 1 microcredit. Products and square roots use `BigInt`, so no floating point touches a
+quantity.
 
 ## Shutdown
 
@@ -57,6 +102,12 @@ npm run typecheck
 npm test             # npm test -- --coverage for the report (80 % gate on lines, functions and statements)
 ```
 
+- **Pricing** has property tests over random books and random trading sessions: the price starts at the starting price
+  for every grid price, every list is on the grid, backed and never crossed, a YES buy never lowers the YES price, `y x n`
+  never falls below its value at the quote (with a requote before every buy, and across many buys against the offers one
+  quote leaves resting), a pair never costs less than 1 credit (including the YES/NO round trip at the narrowest
+  spread), and the books at 0.01, 0.02, 0.98 and 0.99.
+
 The chart is checked the way the pipeline checks it: `helm lint helm -f helm/values-dev.yaml` (and the prod values) and
 `helm template market-maker helm -f helm/values-prod.yaml | kubeconform -strict`.
 
@@ -64,6 +115,7 @@ The chart is checked the way the pipeline checks it: `helm lint helm -f helm/val
 
 | Folder | Holds | May import |
 |---|---|---|
+| `src/domain` | Units, the book, the offers, the pricing; no I/O | nothing outside the domain |
 | `src/usecases` | The ports (interfaces) | nothing outside the layer |
 | `src/web` | The health routes | use cases |
 | `src/main.ts` | Composition root | everything |
