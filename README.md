@@ -41,6 +41,22 @@ value of a key keeps the value now in force and is logged as a warning. The kill
 typo never starts a stopped bot again. Only an explicit `true` does. A file that cannot be read changes nothing and is
 logged once.
 
+### Changing a runtime key in the cluster
+
+The usual way is a release. It changes the key in the runtime ConfigMap `market-maker-runtime` and leaves everything
+else of the release as it is:
+
+```bash
+helm upgrade market-maker ./helm -n prod --reuse-values --set-string runtime.SPREAD_MICRO=40000
+```
+
+Run the same command with `--dry-run=server` first to see what the cluster would change. The bot applies the new file
+within about a minute (the kubelet refreshes the mounted ConfigMap, then the next poll reads it) and does not restart.
+
+Editing the ConfigMap by hand (`kubectl -n prod edit configmap market-maker-runtime`) is for an incident only, for
+example setting `QUOTING_ENABLED=false` at once. Either way the next deploy from the pipeline renders the values in Git
+again and undoes a change made in the cluster. A lasting change goes into `helm/values-prod.yaml` through a pull request.
+
 ## Health
 
 | Path | Answer |
