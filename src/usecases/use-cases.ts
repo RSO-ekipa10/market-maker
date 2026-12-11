@@ -1,5 +1,5 @@
-// The use cases the adapters call. The class lives next to this file (quote-market.ts); callers depend on the interface
-// only.
+// The use cases the adapters call. The classes live next to this file (quote-market.ts, recheck-open-markets.ts);
+// callers depend on the interfaces only.
 
 /** What started a quote run; logged with its outcome. */
 export type QuoteTrigger = "recheck" | "trade_executed" | "market_opened";
@@ -44,4 +44,41 @@ export interface QuoteMarketUseCase {
    * shares that waiting run and its outcome.
    */
   execute(input: QuoteMarketInput): Promise<QuoteOutcome>;
+}
+
+export interface RecheckInput {
+  correlationId: string;
+  /** Asked between two markets: true ends the run there (shutdown). */
+  shouldStop?: () => boolean;
+}
+
+/** What one check counted; the scheduler logs it, at warn when `failed` or `refused` is above 0. */
+export interface RecheckSummary {
+  /** False when the run ended before the end of the list: trading failed as a whole, or a shutdown asked it to stop. */
+  completed: boolean;
+  /** Why the run ended early, or null. */
+  failure: string | null;
+  /** The kill switch was off, at the start or during the run: no further call was made. */
+  disabled: boolean;
+  /** Markets whose quote run was started, whatever its outcome; the counts below add up to this one. */
+  markets: number;
+  /** Markets whose quote run threw a failure of trading that did not end the check; the run went on. */
+  failed: number;
+  quoted: number;
+  unchanged: number;
+  stopped: number;
+  notReady: number;
+  notFound: number;
+  contended: number;
+  refused: number;
+}
+
+export interface RecheckOpenMarketsUseCase {
+  /**
+   * Lists every open market of every tenant, page by page, and runs a quote run for each (trigger "recheck"). A market
+   * whose run fails on its own is counted and passed over. The run ends early when the list call fails, when trading is
+   * unavailable as a whole (scope "service") or on `shouldStop`; the next run then goes on at the market after the one
+   * reached (at that market itself when its call never went out) and wraps round to the front of the list.
+   */
+  execute(input: RecheckInput): Promise<RecheckSummary>;
 }

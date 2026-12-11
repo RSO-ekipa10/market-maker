@@ -1,7 +1,6 @@
-// What the TradingClient adapter throws. Use cases do not swallow either: a consumer naks the message so a later
-// delivery quotes again; the periodic check counts the failure, moves on to the next market, and stops its run only
-// when the list call fails or every further call would fail too (scope "service"). Messages never carry a token, a
-// secret or a piece of a response body.
+// What the TradingClient adapter throws. Use cases do not swallow either; the caller decides. The periodic check counts
+// the failure, moves on to the next market, and ends its run only when the list call fails or every further call would
+// fail too (scope "service"). Messages never carry a token, a secret or a piece of a response body.
 
 /**
  * How far a failure reaches. "service": every call would fail now (open circuit, no service token, 401, 403), so a

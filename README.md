@@ -2,8 +2,8 @@
 
 The market-maker bot of **Chance**: a stateless Node.js service (TypeScript, Fastify) without a user interface and
 without a database. So far it has the service skeleton (typed configuration, the health probes, structured logs, a
-graceful shutdown), the pricing of its offers, the client for trading's internal API, the quote run of one market and a
-runtime file that changes some settings while the bot runs.
+graceful shutdown), the pricing of its offers, the client for trading's internal API, the quote run of one market, a
+runtime file that changes some settings while the bot runs, and a periodic check that quotes every open market.
 
 ## Configuration
 
@@ -21,6 +21,7 @@ restart; a variable that is set in the environment keeps its value, whatever the
 | `QUOTING_ENABLED` | `true` | no | **runtime.** The kill switch: `false` stops every call to trading. The offers already resting stay and keep filling; it does not withdraw them |
 | `SPREAD_MICRO` | `20000` | no | **runtime.** The spread in microcredits per share, 20 000 to 200 000; each side's cheapest offer sits half of it above the reference price. The minimum keeps every level at or above the curve |
 | `LEVELS` | `3` | no | **runtime.** Upper bound of the offers per side, 1 to 10; the levels quoted are `min(LEVELS, maxOffersPerSide of trading's book)` |
+| `RECHECK_INTERVAL_MS` | `30000` | no | **runtime.** The pause between the end of one check of all open markets and the start of the next, 5000 to 600000 |
 | `RUNTIME_CONFIG_FILE` | none | no | Path of the runtime file, lines of `KEY=value` for the runtime keys. Unset, no file is watched. The chart sets it to `/etc/market-maker/runtime/runtime.env` |
 | `RUNTIME_CONFIG_POLL_MS` | `10000` | no | How often the file is read, 1000 to 3600000 |
 | `TRADING_URL` | required | no | Base URL of trading's internal port, `http(s)://`, no login; in the cluster `http://trading:8081` (the chart builds it from `trading.host` and `trading.port`). Local mode may leave it out: an in-memory client with one open demo market answers |
@@ -34,12 +35,24 @@ restart; a variable that is set in the environment keeps its value, whatever the
 | `TRADING_CIRCUIT_HALF_OPEN_MS` | `10000` | no | How long the circuit stays open before one call may try again, 1000 to 600000 |
 | `SHUTDOWN_DELAY_MS` | `0` | no | Drain delay after SIGTERM, 0 to 15000 (see "Shutdown"); nothing routes requests to the bot, so it does not need to wait |
 
-**The runtime file.** The watcher reads the file when the bot starts and then every `RUNTIME_CONFIG_POLL_MS`, and applies it
-when its content changed. A key that the file lacks has its startup value, so deleting a line undoes it. A wrong or empty
-value of a key keeps the value now in force and is logged as a warning. The kill switch is the exception: a wrong or empty
-`QUOTING_ENABLED` switches quoting **off** and is logged as an error, also in the first file a restarted bot reads, so a
-typo never starts a stopped bot again. Only an explicit `true` does. A file that cannot be read changes nothing and is
-logged once.
+### Runtime configuration
+
+Five keys (`LOG_LEVEL`, `QUOTING_ENABLED`, `SPREAD_MICRO`, `LEVELS`, `RECHECK_INTERVAL_MS`) can change without a restart.
+The watcher reads the file at start and then every `RUNTIME_CONFIG_POLL_MS`, and applies it when its content changed. The
+lines are `KEY=value`; blank lines and lines that start with `#` are skipped, and a key that is not one of the five is
+logged and ignored. A key that the file lacks has its startup value, so deleting a line undoes it. A key that the
+environment sets keeps the environment's value, and the file's is logged and ignored, which is why the chart sets these
+keys only in the file.
+
+A wrong or empty value keeps the value now in force and is logged as a warning (delete the whole line to go back to the
+startup value). The kill switch is the exception: a wrong or empty `QUOTING_ENABLED` switches quoting **off** and is
+logged as an error, also in the first file a restarted bot reads, so a typo never starts a stopped bot again. Only an
+explicit `true` does. A file that cannot be read changes nothing and is logged once. A misspelled key such as
+`QUOTING_ENABLE=false` is an unknown key, so check the log after editing the switch.
+
+In the chart the five keys are the `runtime` block of the values, rendered into the ConfigMap `<release>-runtime`. A
+change reaches the running Pod within about a minute and does not restart it; everything else in `env` is read at start,
+and a change restarts the Pod. `helm/values.schema.json` bounds each key as `src/config.ts` does.
 
 ### Changing a runtime key in the cluster
 
@@ -113,6 +126,18 @@ having too many offers.
 (10 000 to 990 000), and a pair is 1 microcredit. Products and square roots use `BigInt`, so no floating point touches a
 quantity.
 
+## The periodic check
+
+On start, and then `RECHECK_INTERVAL_MS` after the end of each run, the bot lists every open market of every tenant, 100
+to a page, and runs a quote run for each, one after the other. The bot keeps no state, so this is how a market that opened
+while the bot was down, or whose offers are out of date, gets quoted. A run never overlaps the next one.
+
+A market that fails does not keep the ones after it from being checked: a failure of one call is counted and the run goes
+on. The run ends early only when no later call could work (the list call failed, or trading is unavailable as a whole: an
+open circuit, no token, a `401` or `403`) or on shutdown. The next run then starts at the market after the one reached, or
+at that market itself when its call never went out, and wraps round to the front of the list, so the markets before the
+failure get their turn too. The position is kept in memory only. With the kill switch off a run makes no call.
+
 ## Resilience (REL-04)
 
 Every call to trading goes through one cockatiel policy: a timeout per attempt (`TRADING_TIMEOUT_MS`), a circuit breaker
@@ -121,15 +146,19 @@ shared by all calls (it opens after `TRADING_CIRCUIT_FAILURES` consecutive failu
 between 250 ms and 2 s. Network errors, timeouts, `408`, `429` and `5xx` count as failures. The `PUT bot-orders` is never
 retried by the client: after a failure the prices may be stale, so the next attempt reads the book again. A redirect is
 never followed, so the bearer token cannot go to another host. A `401` drops the cached token and fails the call for the
-whole service (the next call fetches a new token); a `403` means trading does not admit the client `market-maker`. The
-token and the client secret never appear in a log line or an error message.
+whole service (the periodic check ends its run; the next call fetches a new token); a `403` means trading does not admit
+the client `market-maker`. The token and the client secret never appear in a log line or an error message.
+
+Failures are counted rather than hidden: the periodic check logs one summary per run, at `warn` when `failed` or `refused`
+is above 0. A `refused` count on every run is a defect to look at; a few right after trading lowered its
+`MAX_OFFERS_PER_SIDE` are expected and clear on the next run.
 
 ## Shutdown
 
 On SIGTERM or SIGINT:
 
 1. **Drain.** `GET /health/ready` answers `503` from this moment; the service keeps working for `SHUTDOWN_DELAY_MS`.
-2. **Stop** the runtime-file watcher.
+2. **Stop** the periodic check (a run in progress ends after the market it is quoting), then the runtime-file watcher.
 3. **Close** the HTTP server and exit with `0`. If stopping and closing take more than 10 seconds after the delay, the
    process exits with `1`.
 
@@ -153,9 +182,12 @@ Node.js 24 is required.
 ```bash
 npm ci
 npm run build
-npm start
+APP_ENV=local npm start          # an in-memory trading with one open demo market: only the periodic check quotes
 curl http://localhost:8080/health/ready
 ```
+
+In local mode the demo market (5000 credits at 0.60, closing in 30 days) is quoted on start and every
+`RECHECK_INTERVAL_MS`; the log shows each quote with its offers. Set `RECHECK_INTERVAL_MS=5000` to see it quickly.
 
 ## Tests
 
@@ -176,9 +208,12 @@ npm test             # npm test -- --coverage for the report (80 % gate on lines
   one, a file that disappears and comes back.
 - **The use cases** run against an in-memory trading client that follows trading's internal API: stale sequences,
   refusals, trades that fill the cheapest offer first, a market whose reads fail. The same client serves the local mode.
+  The periodic check is also run with a scripted quote run, for every way a run can end and every place the next one
+  can start.
 - **The trading client** runs against an injected `fetch`: every status of the three endpoints, retries only for reads and
   only on transient answers, the circuit breaker (and which calls it turned away without a request), no redirect, no token
-  in a log. A real HTTP server covers the wire format, timeouts and a refused connection.
+  in a log. A real HTTP server covers the wire format, timeouts and a refused connection. The periodic check is also run over
+  this real client, so a market behind one that fails and opens the circuit is still reached.
 - **The contract tests** fail when the outgoing contract is not a compatible subset of the copy of trading's file, when a
   PUT body or a parsed book does not match trading's schemas, or when a copy differs from the hash recorded for it. They
   read the copies in `contracts/external`, never the network. A further test compares each copy with the file in the
@@ -192,8 +227,8 @@ The chart is checked the way the pipeline checks it: `helm lint helm -f helm/val
 | Folder | Holds | May import |
 |---|---|---|
 | `src/domain` | Units, the book, the offers, the pricing; no I/O | nothing outside the domain |
-| `src/usecases` | The quote run; the ports (interfaces) and the errors they throw | the domain |
-| `src/adapters` | The trading client with its token provider, the clock and delay, the runtime-file watcher, an in-memory trading client for local runs and tests | use cases and domain |
+| `src/usecases` | The quote run, the periodic check; the ports (interfaces) and the errors they throw | the domain |
+| `src/adapters` | The trading client with its token provider, the periodic-check scheduler, the clock and delay, the runtime-file watcher, an in-memory trading client for local runs and tests | use cases and domain |
 | `src/web` | The health routes | use cases |
 | `src/main.ts` | Composition root | everything |
 | `src/config.ts`, `src/shutdown.ts`, `src/logger.ts` | Typed configuration, the shutdown sequence (its steps are passed in, so it is tested with fake timers), the structured logger (credentials redacted) | the logger port |

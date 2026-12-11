@@ -15,6 +15,7 @@ function arrange(options: Partial<Omit<ShutdownOptions, "logger" | "exit">> = {}
   };
   const steps: ShutdownSteps = {
     drain: () => void order.push("drain"),
+    stopRecheck: noting("stopRecheck"),
     stopRuntimeConfig: noting("stopRuntimeConfig"),
     closeServer: noting("closeServer"),
     ...replaced,
@@ -43,7 +44,7 @@ describe("createShutdown", () => {
 
     await vi.advanceTimersByTimeAsync(1);
     await finished;
-    expect(order).toEqual(["drain", "stopRuntimeConfig", "closeServer"]);
+    expect(order).toEqual(["drain", "stopRecheck", "stopRuntimeConfig", "closeServer"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(0);
   });
 
@@ -61,7 +62,7 @@ describe("createShutdown", () => {
 
     await Promise.all([shutdown("SIGTERM"), shutdown("SIGINT")]);
 
-    expect(order).toEqual(["drain", "stopRuntimeConfig", "closeServer"]);
+    expect(order).toEqual(["drain", "stopRecheck", "stopRuntimeConfig", "closeServer"]);
     expect(exit).toHaveBeenCalledTimes(1);
   });
 
@@ -74,8 +75,8 @@ describe("createShutdown", () => {
     expect(logger.messages("error")).toEqual(["Shutdown failed"]);
   });
 
-  it("exits 1 without closing the server when stopping the runtime watcher fails", async () => {
-    const { shutdown, order, exit } = arrange({}, { stopRuntimeConfig: () => Promise.reject(new Error("no timer")) });
+  it("exits 1 without closing the server when stopping the periodic check fails", async () => {
+    const { shutdown, order, exit } = arrange({}, { stopRecheck: () => Promise.reject(new Error("run stuck")) });
 
     await shutdown("SIGTERM");
 
@@ -83,8 +84,17 @@ describe("createShutdown", () => {
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 
+  it("exits 1 without closing the server when stopping the runtime watcher fails", async () => {
+    const { shutdown, order, exit } = arrange({}, { stopRuntimeConfig: () => Promise.reject(new Error("no timer")) });
+
+    await shutdown("SIGTERM");
+
+    expect(order).toEqual(["drain", "stopRecheck"]);
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
   it("gives up with exit 1 once the default timeout has passed since the delay ended", async () => {
-    const { shutdown, exit } = arrange({ delayMs: 500 }, { stopRuntimeConfig: NEVER_SETTLES });
+    const { shutdown, exit } = arrange({ delayMs: 500 }, { stopRecheck: NEVER_SETTLES });
 
     void shutdown("SIGTERM");
     await vi.advanceTimersByTimeAsync(500 + SHUTDOWN_TIMEOUT_MS - 1);

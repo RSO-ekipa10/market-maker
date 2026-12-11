@@ -46,7 +46,7 @@ export interface BotBook {
 export type QuotingState =
   | { kind: "quote"; fundingMicro: number; startingPriceMicro: number; maxOffersPerSide: number }
   | { kind: "stopped"; reason: "closed" | "resolved" | "past_close_time" }
-  // Not priceable yet; a later event or the periodic check tries again.
+  // Not priceable yet; the periodic check tries again.
   | { kind: "not_ready"; reason: "no_starting_price" | "not_funded" };
 
 /**

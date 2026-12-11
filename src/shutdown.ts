@@ -17,6 +17,8 @@ export interface ShutdownOptions {
 export interface ShutdownSteps {
   /** From here on readiness answers 503. */
   drain: () => void;
+  /** No new periodic check; resolves once the one in progress has ended at its next market, so no call to trading is left open. */
+  stopRecheck: () => Promise<void>;
   /** Stops reading the runtime file, so no settings change while the server closes. */
   stopRuntimeConfig: () => Promise<void>;
   /** Stops accepting connections and waits for open ones. */
@@ -45,7 +47,7 @@ export function registerShutdownSignals(
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Builds the shutdown routine: drain, pause for `delayMs`, stop the runtime file watcher, close the server, exit 0. A
+ * Builds the shutdown routine: drain, pause for `delayMs`, stop the periodic check, stop the runtime file watcher, close the server, exit 0. A
  * watchdog armed at the drain exits with 1 if all that outlasts `delayMs + timeoutMs`; it is unref'd so it cannot hold
  * the process open. A step that throws also exits with 1. Calls after the first are no-ops.
  */
@@ -70,7 +72,7 @@ export function createShutdown(steps: ShutdownSteps, options: ShutdownOptions): 
     let code = 0;
     try {
       if (delayMs > 0) await pause(delayMs);
-      for (const stop of [steps.stopRuntimeConfig, steps.closeServer]) await stop();
+      for (const stop of [steps.stopRecheck, steps.stopRuntimeConfig, steps.closeServer]) await stop();
       logger.info({}, "Stopped");
     } catch (error) {
       logger.error({ err: error }, "Shutdown failed");

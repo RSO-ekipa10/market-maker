@@ -7,6 +7,8 @@ import type { Random } from "./ports.js";
 export const STALE_RETRY_ATTEMPTS = 5;
 /** The wait after attempt `n` is this times `n` times a factor from 0.5 to 1.5, so concurrent bots drift apart. */
 export const STALE_RETRY_BASE_DELAY_MS = 100;
+/** Markets per page of the periodic check: trading's default; its maximum is 500. */
+export const LIST_PAGE_SIZE = 100;
 
 /** The wait before attempt `attempt + 1`; `attempt` counts from 1. */
 export function staleRetryDelayMs(attempt: number, random: Random): number {

@@ -41,7 +41,7 @@ describe("loadConfig", () => {
       tradingUrl: "http://trading:8081",
       keycloak: { url: "http://keycloak:8080", realm: "chance", clientId: "market-maker", clientSecret: PRODUCTION.MARKET_MAKER_CLIENT_SECRET },
       tradingPolicy: { timeoutMs: 3000, retries: 2, circuitFailures: 5, circuitHalfOpenMs: 10_000 },
-      quoting: { enabled: true, spreadMicro: 20_000, levels: 3 },
+      quoting: { enabled: true, spreadMicro: 20_000, levels: 3, recheckIntervalMs: 30_000 },
       shutdownDelayMs: 0,
     });
     expect(runtimeSettingsOf(config)).toEqual(DEFAULT_RUNTIME_SETTINGS);
@@ -97,7 +97,7 @@ describe("loadConfig", () => {
       { KEYCLOAK_URL: `http://admin:${secret}@keycloak:8080` },
       { TRADING_URL: "ftp://trading" },
       // a secret pasted into the wrong key: the problem names the key only
-      { SPREAD_MICRO: secret, LEVELS: secret, QUOTING_ENABLED: secret },
+      { SPREAD_MICRO: secret, LEVELS: secret, QUOTING_ENABLED: secret, RECHECK_INTERVAL_MS: secret },
     ];
     for (const change of invalid) {
       const env = { ...PRODUCTION, ...change };
@@ -116,10 +116,11 @@ describe("loadConfig", () => {
   });
 
   it("reads the quoting keys", () => {
-    const config = loadConfig({ ...PRODUCTION, QUOTING_ENABLED: "false", SPREAD_MICRO: "200000", LEVELS: "10", LOG_LEVEL: "warn" });
+    const config = loadConfig({ ...PRODUCTION, QUOTING_ENABLED: "false", SPREAD_MICRO: "200000", LEVELS: "10", RECHECK_INTERVAL_MS: "5000", LOG_LEVEL: "warn" });
+    const quoting = { enabled: false, spreadMicro: 200_000, levels: 10, recheckIntervalMs: 5000 };
 
-    expect(config.quoting).toEqual({ enabled: false, spreadMicro: 200_000, levels: 10 });
-    expect(runtimeSettingsOf(config)).toEqual({ logLevel: "warn", quoting: { enabled: false, spreadMicro: 200_000, levels: 10 } });
+    expect(config.quoting).toEqual(quoting);
+    expect(runtimeSettingsOf(config)).toEqual({ logLevel: "warn", quoting });
   });
 
   it("hands out the startup values of the runtime keys as a copy", () => {
@@ -135,6 +136,8 @@ describe("loadConfig", () => {
     ["SPREAD_MICRO", "200001", "SPREAD_MICRO must be an integer from 20000 to 200000"],
     ["LEVELS", "0", "LEVELS must be an integer from 1 to 10"],
     ["LEVELS", "11", "LEVELS must be an integer from 1 to 10"],
+    ["RECHECK_INTERVAL_MS", "4999", "RECHECK_INTERVAL_MS must be an integer from 5000 to 600000"],
+    ["RECHECK_INTERVAL_MS", "600001", "RECHECK_INTERVAL_MS must be an integer from 5000 to 600000"],
     ["QUOTING_ENABLED", "yes", "QUOTING_ENABLED must be true or false"],
     ["QUOTING_ENABLED", "TRUE", "QUOTING_ENABLED must be true or false"],
   ])("refuses %s=%s", (name, value, problem) => {
@@ -180,9 +183,9 @@ describe("parseRuntimeFile", () => {
   const withQuoting = (changes: Partial<RuntimeSettings["quoting"]>): RuntimeSettings => ({ ...startup, quoting: { ...startup.quoting, ...changes } });
 
   it("takes every runtime key from the file and the startup value of a key it lacks", () => {
-    const result = parseRuntimeFile("# the bot is tuned\nLOG_LEVEL=debug\n\nQUOTING_ENABLED=false\nSPREAD_MICRO=40000\n", startup);
+    const result = parseRuntimeFile("# the bot is tuned\nLOG_LEVEL=debug\n\nQUOTING_ENABLED=false\nSPREAD_MICRO=40000\nRECHECK_INTERVAL_MS=45000\n", startup);
 
-    expect(result.settings).toEqual({ logLevel: "debug", quoting: { enabled: false, spreadMicro: 40_000, levels: 3 } });
+    expect(result.settings).toEqual({ logLevel: "debug", quoting: { enabled: false, spreadMicro: 40_000, levels: 3, recheckIntervalMs: 45_000 } });
     expect(result.problems).toEqual([]);
     expect(parseRuntimeFile("", startup).settings).toEqual(startup);
   });
@@ -192,18 +195,19 @@ describe("parseRuntimeFile", () => {
   });
 
   it("keeps the value in force for a wrong or empty key and reports an unknown one", () => {
-    const inForce: RuntimeSettings = { logLevel: "debug", quoting: { enabled: true, spreadMicro: 40_000, levels: 5 } };
+    const inForce: RuntimeSettings = { logLevel: "debug", quoting: { enabled: true, spreadMicro: 40_000, levels: 5, recheckIntervalMs: 60_000 } };
 
-    const result = parseRuntimeFile("LOG_LEVEL=loud\nSPREAD_MICRO=1\nLEVELS=\nLEVLES=4\njunk", startup, [], inForce);
+    const result = parseRuntimeFile("LOG_LEVEL=loud\nSPREAD_MICRO=1\nLEVELS=\nRECHECK_INTERVAL_MS=soon\nLEVLES=4\njunk", startup, [], inForce);
 
     expect(result.settings).toEqual(inForce);
     expect(result.quotingFailedClosed).toBe(false);
     expect(result.problems).toEqual([
-      expect.stringContaining("Line 4: LEVLES is not a runtime key"),
-      expect.stringContaining("Line 5: a line without KEY=value"),
+      expect.stringContaining("Line 5: LEVLES is not a runtime key"),
+      expect.stringContaining("Line 6: a line without KEY=value"),
       expect.stringContaining("Line 3: LEVELS has no value"),
       expect.stringContaining("LOG_LEVEL must be one of"),
       expect.stringContaining("SPREAD_MICRO must be an integer"),
+      expect.stringContaining("RECHECK_INTERVAL_MS must be an integer"),
     ]);
   });
 
@@ -246,7 +250,7 @@ describe("parseRuntimeFile", () => {
 
     const result = parseRuntimeFile("SPREAD_MICRO=50000\nLEVELS=4\nLOG_LEVEL=", startup, setInEnv, withQuoting({ spreadMicro: 30_000 }));
 
-    expect(result.settings).toEqual({ logLevel: "info", quoting: { enabled: true, spreadMicro: 20_000, levels: 4 } });
+    expect(result.settings).toEqual({ logLevel: "info", quoting: { enabled: true, spreadMicro: 20_000, levels: 4, recheckIntervalMs: 30_000 } });
     expect(result.problems).toEqual([expect.stringContaining("LOG_LEVEL is set in the environment"), expect.stringContaining("SPREAD_MICRO is set in the environment")]);
     expect(result.quotingFailedClosed).toBe(false);
   });
