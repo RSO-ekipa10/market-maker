@@ -2,22 +2,27 @@
 
 The market-maker bot of **Chance**: a stateless Node.js service (TypeScript, Fastify) without a user interface and
 without a database. So far it has the service skeleton (typed configuration, the health probes, structured logs, a
-graceful shutdown), the pricing of its offers, the client for trading's internal API and the quote run of one market.
+graceful shutdown), the pricing of its offers, the client for trading's internal API, the quote run of one market and a
+runtime file that changes some settings while the bot runs.
 
 ## Configuration
 
 Settings are environment variables. The service refuses to start, with one message that names every problem, when a
 value is invalid, and never prints a value. The source of truth is [`src/config.ts`](src/config.ts) with
-[`tests/config.test.ts`](tests/config.test.ts).
+[`tests/config.test.ts`](tests/config.test.ts). Defaults come first, then the runtime file, then the environment, which
+always wins (ADR-037). The rows marked **runtime** can also be set in the runtime file and then change without a
+restart; a variable that is set in the environment keeps its value, whatever the file says.
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
 | `APP_ENV` | `production` | no | Name of the environment: lowercase letters, digits and dashes. `local` may leave out the settings for trading and Keycloak; any other name requires them |
 | `PORT` | `8080` | no | HTTP port of the health probes |
-| `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
-| `QUOTING_ENABLED` | `true` | no | The kill switch: `false` stops every call to trading. The offers already resting stay and keep filling; it does not withdraw them |
-| `SPREAD_MICRO` | `20000` | no | The spread in microcredits per share, 20 000 to 200 000; each side's cheapest offer sits half of it above the reference price. The minimum keeps every level at or above the curve |
-| `LEVELS` | `3` | no | Upper bound of the offers per side, 1 to 10; the levels quoted are `min(LEVELS, maxOffersPerSide of trading's book)` |
+| `LOG_LEVEL` | `info` | no | **runtime.** `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+| `QUOTING_ENABLED` | `true` | no | **runtime.** The kill switch: `false` stops every call to trading. The offers already resting stay and keep filling; it does not withdraw them |
+| `SPREAD_MICRO` | `20000` | no | **runtime.** The spread in microcredits per share, 20 000 to 200 000; each side's cheapest offer sits half of it above the reference price. The minimum keeps every level at or above the curve |
+| `LEVELS` | `3` | no | **runtime.** Upper bound of the offers per side, 1 to 10; the levels quoted are `min(LEVELS, maxOffersPerSide of trading's book)` |
+| `RUNTIME_CONFIG_FILE` | none | no | Path of the runtime file, lines of `KEY=value` for the runtime keys. Unset, no file is watched. The chart sets it to `/etc/market-maker/runtime/runtime.env` |
+| `RUNTIME_CONFIG_POLL_MS` | `10000` | no | How often the file is read, 1000 to 3600000 |
 | `TRADING_URL` | required | no | Base URL of trading's internal port, `http(s)://`, no login; in the cluster `http://trading:8081` (the chart builds it from `trading.host` and `trading.port`). Local mode may leave it out: an in-memory client with one open demo market answers |
 | `KEYCLOAK_URL` | required | no | Keycloak base URL, for the bot's service token (in the cluster `http://identity:8080`). Local mode needs it once `TRADING_URL` is set |
 | `KEYCLOAK_REALM` | required with `KEYCLOAK_URL` | no | Realm name |
@@ -28,6 +33,13 @@ value is invalid, and never prints a value. The source of truth is [`src/config.
 | `TRADING_CIRCUIT_FAILURES` | `5` | no | Consecutive failures that open the circuit breaker, 1 to 100 |
 | `TRADING_CIRCUIT_HALF_OPEN_MS` | `10000` | no | How long the circuit stays open before one call may try again, 1000 to 600000 |
 | `SHUTDOWN_DELAY_MS` | `0` | no | Drain delay after SIGTERM, 0 to 15000 (see "Shutdown"); nothing routes requests to the bot, so it does not need to wait |
+
+**The runtime file.** The watcher reads the file when the bot starts and then every `RUNTIME_CONFIG_POLL_MS`, and applies it
+when its content changed. A key that the file lacks has its startup value, so deleting a line undoes it. A wrong or empty
+value of a key keeps the value now in force and is logged as a warning. The kill switch is the exception: a wrong or empty
+`QUOTING_ENABLED` switches quoting **off** and is logged as an error, also in the first file a restarted bot reads, so a
+typo never starts a stopped bot again. Only an explicit `true` does. A file that cannot be read changes nothing and is
+logged once.
 
 ## Health
 
@@ -101,8 +113,9 @@ token and the client secret never appear in a log line or an error message.
 On SIGTERM or SIGINT:
 
 1. **Drain.** `GET /health/ready` answers `503` from this moment; the service keeps working for `SHUTDOWN_DELAY_MS`.
-2. **Close** the HTTP server and exit with `0`. If the close takes more than 10 seconds after the delay, the process
-   exits with `1`.
+2. **Stop** the runtime-file watcher.
+3. **Close** the HTTP server and exit with `0`. If stopping and closing take more than 10 seconds after the delay, the
+   process exits with `1`.
 
 A second signal changes nothing.
 
@@ -142,6 +155,9 @@ npm test             # npm test -- --coverage for the report (80 % gate on lines
   quote leaves resting), a pair never costs less than 1 credit (including the YES/NO round trip at the narrowest
   spread), and the books at 0.01, 0.02, 0.98 and 0.99.
 
+- **The runtime file** is parsed with every kind of mistake (wrong, empty, unknown and repeated keys, a key the
+  environment sets), and the watcher runs against real files: a change, no change, a mistyped kill switch, an emptied
+  one, a file that disappears and comes back.
 - **The use cases** run against an in-memory trading client that follows trading's internal API: stale sequences,
   refusals, trades that fill the cheapest offer first, a market whose reads fail. The same client serves the local mode.
 - **The trading client** runs against an injected `fetch`: every status of the three endpoints, retries only for reads and
@@ -161,12 +177,12 @@ The chart is checked the way the pipeline checks it: `helm lint helm -f helm/val
 |---|---|---|
 | `src/domain` | Units, the book, the offers, the pricing; no I/O | nothing outside the domain |
 | `src/usecases` | The quote run; the ports (interfaces) and the errors they throw | the domain |
-| `src/adapters` | The trading client with its token provider, the clock and delay, an in-memory trading client for local runs and tests | use cases and domain |
+| `src/adapters` | The trading client with its token provider, the clock and delay, the runtime-file watcher, an in-memory trading client for local runs and tests | use cases and domain |
 | `src/web` | The health routes | use cases |
 | `src/main.ts` | Composition root | everything |
 | `src/config.ts`, `src/shutdown.ts`, `src/logger.ts` | Typed configuration, the shutdown sequence (its steps are passed in, so it is tested with fake timers), the structured logger (credentials redacted) | the logger port |
 | `contracts` | The outgoing contract to trading and an unchanged copy of trading's internal contract | |
-| `helm` | Chart with dev and prod values and a `helm test` smoke test | |
+| `helm` | Chart with dev and prod values, a watched runtime ConfigMap and a `helm test` smoke test | |
 
 The lint fails when an inner layer imports an outer one.
 
@@ -177,7 +193,9 @@ image once and pushes it to Docker Hub; nothing is deployed yet. The steps live 
 see [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). The image holds `dist/` and the production
 dependencies and runs as a non-root user on a read-only file system.
 
-The chart (`helm`) creates a Deployment (one Pod, `Recreate`), a Service, the environment ConfigMap and a `helm test`
-smoke test. The Service exists only so the smoke test can reach `GET /health/ready` by name; nothing else routes to the
-bot. The optional Secret `market-maker-env` (`MARKET_MAKER_CLIENT_SECRET`) is created by the pipeline from the organization
-secret `MARKET_MAKER_ENV` and is never part of the chart; the pipeline also passes the image tag and digest.
+The chart (`helm`) creates a Deployment (one Pod, `Recreate`), a Service, the environment ConfigMap, the runtime
+ConfigMap and a `helm test` smoke test. The Service exists only so the smoke test can reach `GET /health/ready` by
+name; nothing else routes to the bot. The runtime ConfigMap is mounted as a directory, and a change to it does not
+restart the Pod. The optional Secret `market-maker-env` (`MARKET_MAKER_CLIENT_SECRET`) is created by the pipeline from
+the organization secret `MARKET_MAKER_ENV` and is never part of the chart; the pipeline also passes the image tag and
+digest.

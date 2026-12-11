@@ -1,0 +1,12 @@
+# The runtime file. The Pod mounts this ConfigMap as a directory and the bot re-reads runtime.env every
+# RUNTIME_CONFIG_POLL_MS, so a change applies without a restart (the kubelet takes up to a minute to refresh the mount).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "market-maker.runtimeName" . }}
+  labels: {{- include "market-maker.labels" . | nindent 4 }}
+data:
+  runtime.env: |
+    {{- range $key := keys .Values.runtime | sortAlpha }}
+    {{ $key }}={{ get $.Values.runtime $key }}
+    {{- end }}

@@ -1,13 +1,8 @@
-{{- /* PORT and TRADING_URL always follow service.port and trading; the schema refuses them under env. */ -}}
+{{- /* The three keys of $own follow service.port, trading and the mount; the schema refuses them under env. */ -}}
+{{- $own := dict "PORT" (toString .Values.service.port) "TRADING_URL" (include "market-maker.tradingUrl" .) "RUNTIME_CONFIG_FILE" (include "market-maker.runtimeFile" .) -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: {{ include "market-maker.fullname" . }}
-  labels:
-    {{- include "market-maker.labels" . | nindent 4 }}
-data:
-  PORT: {{ .Values.service.port | quote }}
-  TRADING_URL: {{ include "market-maker.tradingUrl" . | quote }}
-  {{- range $name, $setting := .Values.env }}
-  {{ $name }}: {{ $setting | quote }}
-  {{- end }}
+  labels: {{- include "market-maker.labels" . | nindent 4 }}
+data: {{- merge $own .Values.env | toYaml | nindent 2 }}

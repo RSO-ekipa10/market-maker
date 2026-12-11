@@ -13,33 +13,47 @@ image:
   digest: ""
 
 # The probes are the only endpoint. The Service is there for the smoke test of the release.
-service:
-  port: 8080
+service: {port: 8080}
 
 # Startup settings that are not secret; they become a ConfigMap, all as strings. The environment is read once at start,
-# so a change restarts the Pod. README.md describes each key, the schema bounds it like src/config.ts does. PORT and
-# TRADING_URL are rendered from service.port and trading below, so the schema refuses them here.
+# so a change restarts the Pod. README.md describes each key, the schema bounds it like src/config.ts does. PORT,
+# TRADING_URL and RUNTIME_CONFIG_FILE are rendered by the chart, so the schema refuses them here.
 env:
   APP_ENV: production
-  KEYCLOAK_URL: http://identity:8080
   KEYCLOAK_REALM: chance
+  KEYCLOAK_URL: http://identity:8080
   MARKET_MAKER_CLIENT_ID: market-maker
-  # Calls to trading: timeout per attempt, retries of a read after the first attempt (a write is never retried), and the
-  # circuit breaker (consecutive failures that open it, milliseconds until one call may try again).
-  TRADING_TIMEOUT_MS: "3000"
-  TRADING_RETRIES: "2"
-  TRADING_CIRCUIT_FAILURES: "5"
-  TRADING_CIRCUIT_HALF_OPEN_MS: "10000"
+  # How often the bot looks at the runtime file, in milliseconds.
+  RUNTIME_CONFIG_POLL_MS: "10000"
   # After SIGTERM readiness answers 503 and the Pod keeps working this long before it closes. Nothing routes requests
   # to the bot, so 0 is enough; even the maximum (15000) plus the 10 s a close may take fits into the Deployment's
   # terminationGracePeriodSeconds of 30.
   SHUTDOWN_DELAY_MS: "0"
+  # Calls to trading: timeout per attempt, retries of a read after the first attempt (a write is never retried), and the
+  # circuit breaker (consecutive failures that open it, milliseconds until one call may try again).
+  TRADING_CIRCUIT_FAILURES: "5"
+  TRADING_CIRCUIT_HALF_OPEN_MS: "10000"
+  TRADING_RETRIES: "2"
+  TRADING_TIMEOUT_MS: "3000"
 
 # Trading's internal port, where the bot makes its three calls: TRADING_URL becomes http://<host>:<port>. The internal API
 # has a port of its own, which the gateway does not route. Has to match trading's service.internalPort.
-trading:
-  host: trading
-  port: 8081
+trading: {host: trading, port: 8081}
+
+# The keys the bot applies while it runs. They go into the ConfigMap <release>-runtime, mounted as a directory, and a
+# change does not restart the Pod: the kubelet refreshes the file within about a minute and the bot reads it again every
+# RUNTIME_CONFIG_POLL_MS. A key left out keeps the bot's default, and a wrong value keeps the one in force.
+runtime:
+  # In microcredits per share (20000 = 0.02 credits). The cheapest offer of a side sits half of it above the side's
+  # price. The minimum, 20000, is two price steps and keeps every level on or above the pricing curve (ADR-057).
+  SPREAD_MICRO: "20000"
+  # Price levels per side, at most. The bot quotes the smaller of this and the limit in trading's book (its
+  # MAX_OFFERS_PER_SIDE; 10 is the default).
+  LEVELS: "3"
+  # The kill switch: "false" stops every call to trading, and the offers already resting stay and keep filling. A wrong or
+  # empty value stops quoting as well.
+  QUOTING_ENABLED: "true"
+  LOG_LEVEL: info
 
 # Secret that carries the settings kept out of values: MARKET_MAKER_CLIENT_SECRET, the secret of the Keycloak client
 # market-maker. The pipeline fills it from the organization secret MARKET_MAKER_ENV. It is optional, so the chart also
@@ -56,21 +70,9 @@ resources:
 # Readiness may take 4 s, so a busy moment does not drop the Pod from the endpoints; startup and liveness keep the
 # kubelet default of 1 s. A timeout must stay below its periodSeconds.
 probes:
-  liveness:
-    path: /health/live
-    periodSeconds: 10
-    timeoutSeconds: 1
-    failureThreshold: 3
-  readiness:
-    path: /health/ready
-    periodSeconds: 10
-    timeoutSeconds: 4
-    failureThreshold: 3
-  startup:
-    path: /health/startup
-    periodSeconds: 2
-    timeoutSeconds: 1
-    failureThreshold: 30
+  startup: {path: /health/startup, periodSeconds: 2, timeoutSeconds: 1, failureThreshold: 30}
+  readiness: {path: /health/ready, periodSeconds: 10, timeoutSeconds: 4, failureThreshold: 3}
+  liveness: {path: /health/live, periodSeconds: 10, timeoutSeconds: 1, failureThreshold: 3}
 
 # Pod of "helm test", run after every deploy; it requests the readiness endpoint through the Service.
 smokeTest:

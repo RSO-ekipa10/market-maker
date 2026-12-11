@@ -3,6 +3,10 @@ import type { QuotingSettings } from "./usecases/ports.js";
 
 // Settings come from environment variables and are checked once at startup. All violations are collected and reported
 // together in one error; the offending values themselves are never echoed (the client secret is one of them).
+//
+// ADR-037 orders the sources: defaults, then the watched runtime file, then the environment, which always wins. This
+// module reads the runtime keys as their startup values; while the bot runs, the watcher in adapters/runtime-config.ts
+// feeds the file through parseRuntimeFile for every key the environment leaves alone.
 
 const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"] as const;
 
@@ -37,6 +41,9 @@ export interface Config {
   /** Port the probes listen on; they are the only HTTP surface. */
   port: number;
   logLevel: string;
+  /** The ConfigMap file with the runtime keys; null when the bot has none to watch. */
+  runtimeConfigFile: string | null;
+  runtimeConfigPollMs: number;
   /** Base URL of trading's internal port, for example http://trading:8081. Null only in local mode. */
   tradingUrl: string | null;
   /** Null only in local mode without TRADING_URL. */
@@ -54,11 +61,14 @@ export const MAX_SHUTDOWN_DELAY_MS = 15_000;
 /** Longest wait between two attempts of a read (exponential backoff with jitter). */
 export const TRADING_RETRY_MAX_DELAY_MS = 2000;
 
-/** The keys that are meant to change while the bot runs. Here they are read as their value at startup. */
+/** The keys that may change while the bot runs: the runtime file overrides their startup values. */
 export interface RuntimeSettings {
   logLevel: string;
   quoting: QuotingSettings;
 }
+
+/** The keys a runtime file may set; any other key in it is reported and ignored. */
+export const RUNTIME_KEYS = ["LOG_LEVEL", "QUOTING_ENABLED", "SPREAD_MICRO", "LEVELS"] as const;
 
 /** Spread 0.02 (the least pricing.ts allows), three levels per side. */
 export const DEFAULT_RUNTIME_SETTINGS: RuntimeSettings = {
@@ -79,7 +89,11 @@ type Env = Readonly<Record<string, string | undefined>>;
 class EnvReader {
   readonly problems: string[] = [];
 
-  constructor(private readonly env: Env) {}
+  /** `emptyKeys`: keys the source sets with nothing after the `=`. They count as invalid, not as missing. */
+  constructor(
+    private readonly env: Env,
+    private readonly emptyKeys: ReadonlySet<string> = new Set(),
+  ) {}
 
   /** The trimmed value, or undefined when unset or blank. */
   string(name: string): string | undefined {
@@ -99,40 +113,50 @@ class EnvReader {
     return null;
   }
 
-  integer(name: string, fallback: number, min: number, max: number): number {
+  /** A key that is not set gives `fallback`; one that is set with no value gives `onInvalid`, like a wrong value. */
+  private unset<T>(name: string, fallback: T, onInvalid: T): T {
+    return this.emptyKeys.has(name) ? onInvalid : fallback;
+  }
+
+  /** `onInvalid`: what a set but wrong value gives; `fallback` is what an unset one gives. */
+  integer(name: string, fallback: number, min: number, max: number, onInvalid = fallback): number {
     const raw = this.string(name);
-    if (raw === undefined) return fallback;
+    if (raw === undefined) return this.unset(name, fallback, onInvalid);
     const parsed = Number(raw);
     if (Number.isInteger(parsed) && parsed >= min && parsed <= max) return parsed;
     this.problems.push(`${name} must be an integer from ${min} to ${max}`);
-    return fallback;
+    return onInvalid;
   }
 
-  boolean(name: string, fallback: boolean): boolean {
+  boolean(name: string, fallback: boolean, onInvalid = fallback): boolean {
     const raw = this.string(name);
-    if (raw === undefined) return fallback;
+    if (raw === undefined) return this.unset(name, fallback, onInvalid);
     if (raw === "true" || raw === "false") return raw === "true";
     this.problems.push(`${name} must be true or false`);
-    return fallback;
+    return onInvalid;
   }
 
-  oneOf<T extends string>(name: string, allowed: readonly T[], fallback: T): T {
+  oneOf<T extends string>(name: string, allowed: readonly T[], fallback: T, onInvalid = fallback): T {
     const raw = this.string(name);
-    if (raw === undefined) return fallback;
+    if (raw === undefined) return this.unset(name, fallback, onInvalid);
     const match = allowed.find((option) => option === raw);
     if (match !== undefined) return match;
     this.problems.push(`${name} must be one of: ${allowed.join(", ")}`);
-    return fallback;
+    return onInvalid;
   }
 
-  /** The runtime keys on top of `base`: a key that is not set keeps its value from `base`. */
-  runtime(base: RuntimeSettings): RuntimeSettings {
+  /**
+   * The runtime keys on top of `base`: a key that is not set keeps its value from `base`, one that is set but wrong the
+   * value in `inForce`, so a typo never undoes a change that is running. The kill switch is the exception: a wrong
+   * QUOTING_ENABLED gives false whatever is in force, or a typo could leave a bot quoting that someone meant to stop.
+   */
+  runtime(base: RuntimeSettings, inForce: RuntimeSettings = base): RuntimeSettings {
     return {
-      logLevel: this.oneOf("LOG_LEVEL", LOG_LEVELS, base.logLevel),
+      logLevel: this.oneOf("LOG_LEVEL", LOG_LEVELS, base.logLevel, inForce.logLevel),
       quoting: {
-        enabled: this.boolean("QUOTING_ENABLED", base.quoting.enabled),
-        spreadMicro: this.integer("SPREAD_MICRO", base.quoting.spreadMicro, SPREAD_MICRO_MIN, SPREAD_MICRO_MAX),
-        levels: this.integer("LEVELS", base.quoting.levels, 1, LEVELS_MAX),
+        enabled: this.boolean("QUOTING_ENABLED", base.quoting.enabled, false),
+        spreadMicro: this.integer("SPREAD_MICRO", base.quoting.spreadMicro, SPREAD_MICRO_MIN, SPREAD_MICRO_MAX, inForce.quoting.spreadMicro),
+        levels: this.integer("LEVELS", base.quoting.levels, 1, LEVELS_MAX, inForce.quoting.levels),
       },
     };
   }
@@ -182,9 +206,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const port = reader.integer("PORT", 8080, 1, 65535);
   const runtime = reader.runtime(DEFAULT_RUNTIME_SETTINGS);
   const shutdownDelayMs = reader.integer("SHUTDOWN_DELAY_MS", 0, 0, MAX_SHUTDOWN_DELAY_MS);
+  const runtimeConfigFile = reader.string("RUNTIME_CONFIG_FILE") ?? null;
+  const runtimeConfigPollMs = reader.integer("RUNTIME_CONFIG_POLL_MS", 10_000, 1000, 3_600_000);
 
   if (reader.problems.length > 0) throw new ConfigError(reader.problems);
-  return { appEnv, isLocal, port, logLevel: runtime.logLevel, tradingUrl, keycloak, tradingPolicy, quoting: runtime.quoting, shutdownDelayMs };
+  return {
+    appEnv,
+    isLocal,
+    port,
+    logLevel: runtime.logLevel,
+    runtimeConfigFile,
+    runtimeConfigPollMs,
+    tradingUrl,
+    keycloak,
+    tradingPolicy,
+    quoting: runtime.quoting,
+    shutdownDelayMs,
+  };
 }
 
 /** The runtime keys as a config holds them at startup. */
@@ -195,4 +233,63 @@ export function runtimeSettingsOf(config: Config): RuntimeSettings {
 /** The realm's token endpoint for the client-credentials grant. */
 export function keycloakTokenUrl(keycloak: KeycloakConfig): string {
   return `${keycloak.url}/realms/${encodeURIComponent(keycloak.realm)}/protocol/openid-connect/token`;
+}
+
+export interface RuntimeFileResult {
+  settings: RuntimeSettings;
+  /** Wrong or empty values, unknown keys and keys the environment overrides; the caller logs them. */
+  problems: string[];
+  /** The file's QUOTING_ENABLED is wrong or empty, so quoting is off. */
+  quotingFailedClosed: boolean;
+}
+
+/** The runtime keys the environment sets; the environment wins over the file. */
+export function runtimeKeysInEnv(env: NodeJS.ProcessEnv): string[] {
+  return RUNTIME_KEYS.filter((key) => (env[key] ?? "").trim() !== "");
+}
+
+/** KEY=value lines; blank lines and # lines are skipped and the last of a repeated key counts, empty or not. */
+function readRuntimeLines(content: string, problems: string[]): { values: Record<string, string>; empty: Map<string, number> } {
+  const values: Record<string, string> = {};
+  const empty = new Map<string, number>();
+  content.split(/\r?\n/).forEach((raw, index) => {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#")) return;
+    const equals = line.indexOf("=");
+    const key = equals > 0 ? line.slice(0, equals).trim() : "";
+    if (!(RUNTIME_KEYS as readonly string[]).includes(key)) {
+      problems.push(`Line ${index + 1}: ${key || "a line without KEY=value"} is not a runtime key (${RUNTIME_KEYS.join(", ")})`);
+      return;
+    }
+    const value = line.slice(equals + 1).trim();
+    delete values[key];
+    empty.delete(key);
+    if (value === "") empty.set(key, index + 1);
+    else values[key] = value;
+  });
+  return { values, empty };
+}
+
+/**
+ * Applies the content of the runtime file on top of `startup` (defaults, then the environment): a key the file lacks
+ * takes its startup value, so deleting a line undoes an override. A wrong or empty value keeps the one in `inForce`,
+ * except QUOTING_ENABLED, which switches quoting off (`quotingFailedClosed`), also when nothing is in force yet after a
+ * restart. Keys in `setInEnv` keep their environment value. Never throws: a running bot keeps what it has.
+ */
+export function parseRuntimeFile(content: string, startup: RuntimeSettings, setInEnv: readonly string[] = [], inForce: RuntimeSettings = startup): RuntimeFileResult {
+  const problems: string[] = [];
+  const { values, empty } = readRuntimeLines(content, problems);
+  for (const key of setInEnv) {
+    if (!(key in values) && !empty.has(key)) continue;
+    problems.push(`${key} is set in the environment, which wins over the runtime file (ADR-037); the file's value is ignored`);
+    delete values[key];
+    empty.delete(key);
+  }
+  for (const [key, line] of empty) problems.push(`Line ${line}: ${key} has no value (delete the line to use the startup value)`);
+  const reader = new EnvReader(values, new Set(empty.keys()));
+  const settings = reader.runtime(startup, inForce);
+  problems.push(...reader.problems);
+  const switchValue = values["QUOTING_ENABLED"];
+  const quotingFailedClosed = empty.has("QUOTING_ENABLED") || (switchValue !== undefined && switchValue !== "true" && switchValue !== "false");
+  return { settings, problems, quotingFailedClosed };
 }
