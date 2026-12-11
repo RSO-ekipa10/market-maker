@@ -2,7 +2,7 @@
 
 The market-maker bot of **Chance**: a stateless Node.js service (TypeScript, Fastify) without a user interface and
 without a database. So far it has the service skeleton (typed configuration, the health probes, structured logs, a
-graceful shutdown) and the pricing of its offers.
+graceful shutdown), the pricing of its offers and the client for trading's internal API.
 
 ## Configuration
 
@@ -12,9 +12,18 @@ value is invalid, and never prints a value. The source of truth is [`src/config.
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
-| `APP_ENV` | `production` | no | Name of the environment: lowercase letters, digits and dashes |
+| `APP_ENV` | `production` | no | Name of the environment: lowercase letters, digits and dashes. `local` may leave out the settings for trading and Keycloak; any other name requires them |
 | `PORT` | `8080` | no | HTTP port of the health probes |
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+| `TRADING_URL` | required | no | Base URL of trading's internal port, `http(s)://`, no login; in the cluster `http://trading:8081` (the chart builds it from `trading.host` and `trading.port`) |
+| `KEYCLOAK_URL` | required | no | Keycloak base URL, for the bot's service token (in the cluster `http://identity:8080`). Local mode needs it once `TRADING_URL` is set |
+| `KEYCLOAK_REALM` | required with `KEYCLOAK_URL` | no | Realm name |
+| `MARKET_MAKER_CLIENT_ID` | `market-maker` | no | The service-account client of this service |
+| `MARKET_MAKER_CLIENT_SECRET` | required with `KEYCLOAK_URL` | **yes** | The client's secret |
+| `TRADING_TIMEOUT_MS` | `3000` | no | Timeout of one attempt of a call to trading, 100 to 60000 |
+| `TRADING_RETRIES` | `2` | no | Retries of a read after the first attempt, 0 to 10; a write is never retried |
+| `TRADING_CIRCUIT_FAILURES` | `5` | no | Consecutive failures that open the circuit breaker, 1 to 100 |
+| `TRADING_CIRCUIT_HALF_OPEN_MS` | `10000` | no | How long the circuit stays open before one call may try again, 1000 to 600000 |
 | `SHUTDOWN_DELAY_MS` | `0` | no | Drain delay after SIGTERM, 0 to 15000 (see "Shutdown"); nothing routes requests to the bot, so it does not need to wait |
 
 ## Health
@@ -73,6 +82,17 @@ having too many offers.
 (10 000 to 990 000), and a pair is 1 microcredit. Products and square roots use `BigInt`, so no floating point touches a
 quantity.
 
+## Resilience (REL-04)
+
+Every call to trading goes through one cockatiel policy: a timeout per attempt (`TRADING_TIMEOUT_MS`), a circuit breaker
+shared by all calls (it opens after `TRADING_CIRCUIT_FAILURES` consecutive failures and lets one call through after
+`TRADING_CIRCUIT_HALF_OPEN_MS`), and, for reads only, retries (`TRADING_RETRIES`) with exponential backoff and jitter
+between 250 ms and 2 s. Network errors, timeouts, `408`, `429` and `5xx` count as failures. The `PUT bot-orders` is never
+retried by the client: after a failure the prices may be stale, so the next attempt reads the book again. A redirect is
+never followed, so the bearer token cannot go to another host. A `401` drops the cached token and fails the call for the
+whole service (the next call fetches a new token); a `403` means trading does not admit the client `market-maker`. The
+token and the client secret never appear in a log line or an error message.
+
 ## Shutdown
 
 On SIGTERM or SIGINT:
@@ -108,6 +128,14 @@ npm test             # npm test -- --coverage for the report (80 % gate on lines
   quote leaves resting), a pair never costs less than 1 credit (including the YES/NO round trip at the narrowest
   spread), and the books at 0.01, 0.02, 0.98 and 0.99.
 
+- **The trading client** runs against an injected `fetch`: every status of the three endpoints, retries only for reads and
+  only on transient answers, the circuit breaker (and which calls it turned away without a request), no redirect, no token
+  in a log. A real HTTP server covers the wire format, timeouts and a refused connection.
+- **The contract tests** fail when the outgoing contract is not a compatible subset of the copy of trading's file, when a
+  PUT body or a parsed book does not match trading's schemas, or when a copy differs from the hash recorded for it. They
+  read the copies in `contracts/external`, never the network. A further test compares each copy with the file in the
+  sibling repository; it runs only where that repository sits next to this one and is skipped in the pipeline.
+
 The chart is checked the way the pipeline checks it: `helm lint helm -f helm/values-dev.yaml` (and the prod values) and
 `helm template market-maker helm -f helm/values-prod.yaml | kubeconform -strict`.
 
@@ -116,10 +144,12 @@ The chart is checked the way the pipeline checks it: `helm lint helm -f helm/val
 | Folder | Holds | May import |
 |---|---|---|
 | `src/domain` | Units, the book, the offers, the pricing; no I/O | nothing outside the domain |
-| `src/usecases` | The ports (interfaces) | nothing outside the layer |
+| `src/usecases` | The ports (interfaces) and the errors they throw | nothing outside the layer |
+| `src/adapters` | The trading client with its token provider | use cases and domain |
 | `src/web` | The health routes | use cases |
 | `src/main.ts` | Composition root | everything |
 | `src/config.ts`, `src/shutdown.ts`, `src/logger.ts` | Typed configuration, the shutdown sequence (its steps are passed in, so it is tested with fake timers), the structured logger (credentials redacted) | the logger port |
+| `contracts` | The outgoing contract to trading and an unchanged copy of trading's internal contract | |
 | `helm` | Chart with dev and prod values and a `helm test` smoke test | |
 
 The lint fails when an inner layer imports an outer one.
@@ -133,5 +163,5 @@ dependencies and runs as a non-root user on a read-only file system.
 
 The chart (`helm`) creates a Deployment (one Pod, `Recreate`), a Service, the environment ConfigMap and a `helm test`
 smoke test. The Service exists only so the smoke test can reach `GET /health/ready` by name; nothing else routes to the
-bot. The optional Secret `market-maker-env` is created by the pipeline from the organization secret `MARKET_MAKER_ENV`
-and is never part of the chart; the pipeline also passes the image tag and digest.
+bot. The optional Secret `market-maker-env` (`MARKET_MAKER_CLIENT_SECRET`) is created by the pipeline from the organization
+secret `MARKET_MAKER_ENV` and is never part of the chart; the pipeline also passes the image tag and digest.

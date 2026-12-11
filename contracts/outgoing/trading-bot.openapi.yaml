@@ -1,0 +1,195 @@
+openapi: 3.1.0
+info:
+  title: What the market maker needs from trading's internal API
+  version: 0.1.0
+  description: |
+    The three endpoints of trading's internal port that the bot calls (ADR-019, ADR-041), with the fields, statuses and
+    codes it depends on. It is a subset of trading's own `contracts/internal.openapi.yaml`, which is copied to
+    `contracts/external/trading-internal.openapi.yaml`. The contract tests compare the two files, and run the client's
+    parsers on every body the schemas allow.
+
+    Authentication: a bearer token from the client-credentials grant of the Keycloak client `market-maker` (claim
+    `azp`). Trading admits that client to these three endpoints only. The service account covers every tenant, because
+    trading takes the tenant from the market and never from the token.
+
+    Units (ADR-055): microcredits and microshares; a price is microcredits per share on the 0.01 grid, `10000` to
+    `990000` in steps of `10000`.
+
+    How the bot uses them: it reads its book, prices the whole list and replaces the offers with one PUT that carries
+    the book's `tradeSequence` as `basedOnSequence`. `409 stale_sequence` means a trade came in meanwhile, so the bot
+    reads again. `409 market_not_open` means it stops quoting that market.
+
+    Retries: the client repeats the two GETs after a network error, a timeout, 408, 429 or 5xx. It never repeats the
+    PUT by itself, because the right list may depend on a newer book.
+servers:
+  - {url: 'http://trading:8081', description: 'The internal Kubernetes service port of trading (a local trading listens on 8091)'}
+security:
+  - serviceToken: []
+
+components:
+  securitySchemes:
+    serviceToken: {type: http, scheme: bearer, bearerFormat: JWT, description: 'Access token of the client `market-maker` (claim `azp`)'}
+
+  parameters:
+    MarketId: {name: marketId, in: path, required: true, schema: {type: string, format: uuid}}
+
+  responses:
+    Problem:
+      description: RFC 9457 problem details with a stable `code`
+      content:
+        application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+    ServiceUnavailable:
+      description: Not final. The client takes it as trading being unavailable and tries again later.
+      headers:
+        Retry-After: {schema: {type: integer}}
+      content:
+        application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+
+  schemas:
+    Side: {type: string, enum: ['YES', 'NO']}
+    MarketStatus: {type: string, enum: [funded, open, closed, resolved]}
+    Offer:
+      type: object
+      additionalProperties: false
+      required: [side, priceMicro, sharesMicro]
+      properties:
+        side: {$ref: '#/components/schemas/Side'}
+        priceMicro: {type: integer, minimum: 10000, maximum: 990000, multipleOf: 10000}
+        sharesMicro: {type: integer, minimum: 1, maximum: 9007199254740991}
+    BotMarket:
+      type: object
+      required: [marketId, tenantId, status, version, closeTime, startingPriceMicro, fundingMicro, tradeSequence]
+      properties:
+        marketId: {type: string, format: uuid}
+        tenantId: {type: string, format: uuid}
+        status: {$ref: '#/components/schemas/MarketStatus'}
+        version: {type: integer, minimum: 0}
+        closeTime: {type: ['string', 'null'], format: date-time}
+        startingPriceMicro:
+          type: ['integer', 'null']
+          minimum: 10000
+          maximum: 990000
+          description: Null until trading has handled MarketOpened. The bot does not quote without it.
+        fundingMicro:
+          type: ['integer', 'null']
+          minimum: 1
+          description: Null until the funding call. With the starting price it fixes the shares to hold back.
+        tradeSequence: {type: integer, minimum: 0}
+    BotMarketPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/BotMarket'}}
+        nextCursor: {type: ['string', 'null']}
+    BotBook:
+      type: object
+      required: [market, holdings, offers, tradeSequence, offersPricedOnSequence, maxOffersPerSide]
+      properties:
+        market: {$ref: '#/components/schemas/BotMarket'}
+        holdings:
+          type: object
+          required: [balanceMicro, yesMicro, noMicro]
+          properties:
+            balanceMicro: {type: integer, minimum: 0}
+            yesMicro: {type: integer, minimum: 0}
+            noMicro: {type: integer, minimum: 0}
+        offers: {type: array, items: {$ref: '#/components/schemas/Offer'}}
+        tradeSequence:
+          type: integer
+          minimum: 0
+          description: Goes into the next PUT as `basedOnSequence`.
+        offersPricedOnSequence:
+          type: ['integer', 'null']
+          minimum: 0
+          description: For information. It is never sent back as `basedOnSequence`.
+        maxOffersPerSide:
+          type: integer
+          minimum: 1
+          maximum: 50
+          description: Most offers per side that trading accepts now. The bot quotes no more levels than this.
+    ReplaceBotOrdersRequest:
+      type: object
+      additionalProperties: false
+      required: [basedOnSequence, offers]
+      properties:
+        basedOnSequence: {type: integer, minimum: 0}
+        offers: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/Offer'}}
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: {type: string}
+        title: {type: string}
+        status: {type: integer}
+        detail: {type: string}
+        code:
+          type: string
+          examples: [stale_sequence, market_not_open, insufficient_holdings, crossed_offers, validation_failed, not_found, forbidden]
+        tradeSequence: {type: integer, minimum: 0}
+
+paths:
+  /v1/internal/markets:
+    get:
+      operationId: listOpenMarkets
+      summary: Open markets of all tenants, by tenant id and market id (start-up and the periodic check)
+      parameters:
+        - {name: status, in: query, required: true, schema: {type: string, enum: [open]}}
+        - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 500, default: 100}}
+        - {name: cursor, in: query, required: false, schema: {type: string, minLength: 1, maxLength: 512}}
+      responses:
+        '200':
+          description: One page. `nextCursor` is null on the last one.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/BotMarketPage'}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /v1/internal/markets/{marketId}/bot-book:
+    get:
+      operationId: getBotBook
+      summary: The bot's holdings and resting offers in one market, its trade sequence and trading's offer limit per side
+      parameters:
+        - {$ref: '#/components/parameters/MarketId'}
+      responses:
+        '200':
+          description: The book
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/BotBook'}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}
+  /v1/internal/markets/{marketId}/bot-orders:
+    put:
+      operationId: replaceBotOrders
+      summary: Replace every offer of the bot in a market, in one transaction
+      description: |
+        Offers are accepted while trading's copy of the market is `funded` or `open`; on a funded copy they rest until
+        the market opens. For each side the offers may not exceed the holding plus what the credits could create, or the
+        answer is `409 insufficient_holdings`. These are `400`: a price off the grid, a price repeated on one side, more
+        offers on a side than the book's `maxOffersPerSide`, and a cheapest YES plus cheapest NO below 1 credit
+        (`crossed_offers`). An empty list cancels every offer.
+      parameters:
+        - {$ref: '#/components/parameters/MarketId'}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/ReplaceBotOrdersRequest'}}
+      responses:
+        '200':
+          description: The book after the replacement
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/BotBook'}}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401': {$ref: '#/components/responses/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '409':
+          description: |
+            Not applied. `stale_sequence` carries the current `tradeSequence`: read again and retry. `market_not_open`:
+            stop quoting this market. `insufficient_holdings` is a defect, since the bot checks the backing first.
+          content:
+            application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+        '503': {$ref: '#/components/responses/ServiceUnavailable'}

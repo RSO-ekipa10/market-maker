@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, MAX_SHUTDOWN_DELAY_MS, loadConfig } from "../src/config.js";
+import { ConfigError, MAX_SHUTDOWN_DELAY_MS, keycloakTokenUrl, loadConfig } from "../src/config.js";
 
-const PRODUCTION = {};
+const PRODUCTION = {
+  KEYCLOAK_REALM: "chance",
+  KEYCLOAK_URL: "http://keycloak:8080",
+  MARKET_MAKER_CLIENT_SECRET: "test-secret", // hooks:allow test value
+  TRADING_URL: "http://trading:8081/",
+};
 
 function problemsOf(env: NodeJS.ProcessEnv): readonly string[] {
   try {
@@ -15,25 +20,96 @@ function problemsOf(env: NodeJS.ProcessEnv): readonly string[] {
 
 describe("loadConfig", () => {
   it("reads a production configuration with its defaults", () => {
-    expect(loadConfig(PRODUCTION)).toEqual({ appEnv: "production", port: 8080, logLevel: "info", shutdownDelayMs: 0 });
+    const config = loadConfig(PRODUCTION);
+    expect(config).toEqual({
+      appEnv: "production",
+      isLocal: false,
+      port: 8080,
+      logLevel: "info",
+      tradingUrl: "http://trading:8081",
+      keycloak: { url: "http://keycloak:8080", realm: "chance", clientId: "market-maker", clientSecret: PRODUCTION.MARKET_MAKER_CLIENT_SECRET },
+      tradingPolicy: { timeoutMs: 3000, retries: 2, circuitFailures: 5, circuitHalfOpenMs: 10_000 },
+      shutdownDelayMs: 0,
+    });
+    expect(keycloakTokenUrl(config.keycloak!)).toBe("http://keycloak:8080/realms/chance/protocol/openid-connect/token");
+  });
+
+  it("requires trading and Keycloak outside local mode and names every problem", () => {
+    expect(problemsOf({})).toEqual([expect.stringContaining("TRADING_URL"), expect.stringContaining("KEYCLOAK_URL")]);
+    expect(problemsOf({ ...PRODUCTION, KEYCLOAK_REALM: "", MARKET_MAKER_CLIENT_SECRET: "" })).toEqual([
+      "KEYCLOAK_REALM is required when KEYCLOAK_URL is set",
+      "MARKET_MAKER_CLIENT_SECRET is required when KEYCLOAK_URL is set",
+    ]);
+  });
+
+  it("runs locally without trading, but wants Keycloak as soon as TRADING_URL is set", () => {
+    expect(loadConfig({ APP_ENV: "local" })).toMatchObject({ isLocal: true, tradingUrl: null, keycloak: null });
+    expect(problemsOf({ APP_ENV: "local", TRADING_URL: "http://localhost:8091" })).toEqual([expect.stringContaining("KEYCLOAK_URL is required when TRADING_URL")]);
+  });
+
+  it("takes the client id and the policy from the environment, URLs without a trailing slash", () => {
+    const config = loadConfig({
+      ...PRODUCTION,
+      KEYCLOAK_URL: "https://sso.example/",
+      MARKET_MAKER_CLIENT_ID: "bot",
+      KEYCLOAK_REALM: "my realm",
+      TRADING_TIMEOUT_MS: "100",
+      TRADING_RETRIES: "0",
+      TRADING_CIRCUIT_FAILURES: "100",
+      TRADING_CIRCUIT_HALF_OPEN_MS: "600000",
+    });
+    expect(config.keycloak).toMatchObject({ url: "https://sso.example", clientId: "bot" });
+    expect(keycloakTokenUrl(config.keycloak!)).toBe("https://sso.example/realms/my%20realm/protocol/openid-connect/token");
+    expect(config.tradingPolicy).toEqual({ timeoutMs: 100, retries: 0, circuitFailures: 100, circuitHalfOpenMs: 600_000 });
+  });
+
+  it.each([
+    ["TRADING_URL", "ftp://trading"],
+    ["TRADING_URL", "http://user:pw@trading:8081"],
+    ["KEYCLOAK_URL", "keycloak:8080"],
+    ["TRADING_TIMEOUT_MS", "99"],
+    ["TRADING_RETRIES", "11"],
+    ["TRADING_CIRCUIT_FAILURES", "0"],
+    ["TRADING_CIRCUIT_HALF_OPEN_MS", "999"],
+  ])("refuses %s=%s and names only the setting", (name, value) => {
+    expect(problemsOf({ ...PRODUCTION, [name]: value })).toEqual([expect.stringContaining(name)]);
+  });
+
+  it("never prints the client secret, whatever else is wrong", () => {
+    const secret = PRODUCTION.MARKET_MAKER_CLIENT_SECRET;
+    const invalid: NodeJS.ProcessEnv[] = [
+      { KEYCLOAK_URL: "not a url" },
+      { KEYCLOAK_REALM: "" },
+      { KEYCLOAK_URL: `http://admin:${secret}@keycloak:8080` },
+      { TRADING_URL: "ftp://trading" },
+    ];
+    for (const change of invalid) {
+      const env = { ...PRODUCTION, ...change };
+      expect(problemsOf(env).join("\n")).not.toContain(secret);
+      try {
+        loadConfig(env);
+      } catch (error) {
+        expect(String(error)).not.toContain(secret);
+      }
+    }
   });
 
   it("reads every setting, trimming the values", () => {
-    const config = loadConfig({ APP_ENV: " dev ", PORT: "9000", LOG_LEVEL: "debug", SHUTDOWN_DELAY_MS: "2500" });
-    expect(config).toEqual({ appEnv: "dev", port: 9000, logLevel: "debug", shutdownDelayMs: 2500 });
+    const config = loadConfig({ ...PRODUCTION, APP_ENV: " dev ", PORT: "9000", LOG_LEVEL: "debug", SHUTDOWN_DELAY_MS: "2500" });
+    expect(config).toMatchObject({ appEnv: "dev", isLocal: false, port: 9000, logLevel: "debug", shutdownDelayMs: 2500 });
   });
 
   it("treats a blank value as not set", () => {
-    expect(loadConfig({ PORT: "  ", LOG_LEVEL: "" })).toMatchObject({ port: 8080, logLevel: "info" });
+    expect(loadConfig({ ...PRODUCTION, PORT: "  ", LOG_LEVEL: "" })).toMatchObject({ port: 8080, logLevel: "info" });
   });
 
   it("accepts the bounds of the numbers", () => {
-    expect(loadConfig({ PORT: "1", SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS) })).toMatchObject({ port: 1, shutdownDelayMs: MAX_SHUTDOWN_DELAY_MS });
-    expect(loadConfig({ PORT: "65535" }).port).toBe(65535);
+    expect(loadConfig({ ...PRODUCTION, PORT: "1", SHUTDOWN_DELAY_MS: String(MAX_SHUTDOWN_DELAY_MS) })).toMatchObject({ port: 1, shutdownDelayMs: MAX_SHUTDOWN_DELAY_MS });
+    expect(loadConfig({ ...PRODUCTION, PORT: "65535" }).port).toBe(65535);
   });
 
   it("names every problem at once and never prints a value", () => {
-    const env = { PORT: "99999", LOG_LEVEL: "loud", SHUTDOWN_DELAY_MS: "15001", APP_ENV: "Prod_1" };
+    const env = { ...PRODUCTION, PORT: "99999", LOG_LEVEL: "loud", SHUTDOWN_DELAY_MS: "15001", APP_ENV: "Prod_1" };
     expect(problemsOf(env)).toEqual([
       "APP_ENV must be lowercase letters, digits and dashes",
       "PORT must be an integer from 1 to 65535",
@@ -45,6 +121,6 @@ describe("loadConfig", () => {
   });
 
   it.each(["0", "-1", "80.5", "eighty", "12abc"])("refuses the port %s", (port) => {
-    expect(problemsOf({ PORT: port })).toEqual(["PORT must be an integer from 1 to 65535"]);
+    expect(problemsOf({ ...PRODUCTION, PORT: port })).toEqual(["PORT must be an integer from 1 to 65535"]);
   });
 });
