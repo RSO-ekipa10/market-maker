@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, MAX_SHUTDOWN_DELAY_MS, keycloakTokenUrl, loadConfig } from "../src/config.js";
+import { ConfigError, DEFAULT_RUNTIME_SETTINGS, MAX_SHUTDOWN_DELAY_MS, keycloakTokenUrl, loadConfig, runtimeSettingsOf } from "../src/config.js";
 
 const PRODUCTION = {
   KEYCLOAK_REALM: "chance",
@@ -29,8 +29,10 @@ describe("loadConfig", () => {
       tradingUrl: "http://trading:8081",
       keycloak: { url: "http://keycloak:8080", realm: "chance", clientId: "market-maker", clientSecret: PRODUCTION.MARKET_MAKER_CLIENT_SECRET },
       tradingPolicy: { timeoutMs: 3000, retries: 2, circuitFailures: 5, circuitHalfOpenMs: 10_000 },
+      quoting: { enabled: true, spreadMicro: 20_000, levels: 3 },
       shutdownDelayMs: 0,
     });
+    expect(runtimeSettingsOf(config)).toEqual(DEFAULT_RUNTIME_SETTINGS);
     expect(keycloakTokenUrl(config.keycloak!)).toBe("http://keycloak:8080/realms/chance/protocol/openid-connect/token");
   });
 
@@ -82,6 +84,8 @@ describe("loadConfig", () => {
       { KEYCLOAK_REALM: "" },
       { KEYCLOAK_URL: `http://admin:${secret}@keycloak:8080` },
       { TRADING_URL: "ftp://trading" },
+      // a secret pasted into the wrong key: the problem names the key only
+      { SPREAD_MICRO: secret, LEVELS: secret, QUOTING_ENABLED: secret },
     ];
     for (const change of invalid) {
       const env = { ...PRODUCTION, ...change };
@@ -97,6 +101,32 @@ describe("loadConfig", () => {
   it("reads every setting, trimming the values", () => {
     const config = loadConfig({ ...PRODUCTION, APP_ENV: " dev ", PORT: "9000", LOG_LEVEL: "debug", SHUTDOWN_DELAY_MS: "2500" });
     expect(config).toMatchObject({ appEnv: "dev", isLocal: false, port: 9000, logLevel: "debug", shutdownDelayMs: 2500 });
+  });
+
+  it("reads the quoting keys", () => {
+    const config = loadConfig({ ...PRODUCTION, QUOTING_ENABLED: "false", SPREAD_MICRO: "200000", LEVELS: "10", LOG_LEVEL: "warn" });
+
+    expect(config.quoting).toEqual({ enabled: false, spreadMicro: 200_000, levels: 10 });
+    expect(runtimeSettingsOf(config)).toEqual({ logLevel: "warn", quoting: { enabled: false, spreadMicro: 200_000, levels: 10 } });
+  });
+
+  it("hands out the startup values of the runtime keys as a copy", () => {
+    const config = loadConfig(PRODUCTION);
+
+    runtimeSettingsOf(config).quoting.levels = 1;
+
+    expect(config.quoting.levels).toBe(3);
+  });
+
+  it.each([
+    ["SPREAD_MICRO", "19999", "SPREAD_MICRO must be an integer from 20000 to 200000"],
+    ["SPREAD_MICRO", "200001", "SPREAD_MICRO must be an integer from 20000 to 200000"],
+    ["LEVELS", "0", "LEVELS must be an integer from 1 to 10"],
+    ["LEVELS", "11", "LEVELS must be an integer from 1 to 10"],
+    ["QUOTING_ENABLED", "yes", "QUOTING_ENABLED must be true or false"],
+    ["QUOTING_ENABLED", "TRUE", "QUOTING_ENABLED must be true or false"],
+  ])("refuses %s=%s", (name, value, problem) => {
+    expect(problemsOf({ ...PRODUCTION, [name]: value })).toEqual([problem]);
   });
 
   it("treats a blank value as not set", () => {

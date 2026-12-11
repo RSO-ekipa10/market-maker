@@ -1,3 +1,6 @@
+import { LEVELS_MAX, SPREAD_MICRO_MAX, SPREAD_MICRO_MIN } from "./domain/pricing.js";
+import type { QuotingSettings } from "./usecases/ports.js";
+
 // Settings come from environment variables and are checked once at startup. All violations are collected and reported
 // together in one error; the offending values themselves are never echoed (the client secret is one of them).
 
@@ -39,6 +42,8 @@ export interface Config {
   /** Null only in local mode without TRADING_URL. */
   keycloak: KeycloakConfig | null;
   tradingPolicy: TradingPolicyConfig;
+  /** The quoting keys as they are at startup. */
+  quoting: QuotingSettings;
   /** Wait between readiness turning 503 and closing the server, for work still in flight. */
   shutdownDelayMs: number;
 }
@@ -48,6 +53,18 @@ export const MAX_SHUTDOWN_DELAY_MS = 15_000;
 
 /** Longest wait between two attempts of a read (exponential backoff with jitter). */
 export const TRADING_RETRY_MAX_DELAY_MS = 2000;
+
+/** The keys that are meant to change while the bot runs. Here they are read as their value at startup. */
+export interface RuntimeSettings {
+  logLevel: string;
+  quoting: QuotingSettings;
+}
+
+/** Spread 0.02 (the least pricing.ts allows), three levels per side. */
+export const DEFAULT_RUNTIME_SETTINGS: RuntimeSettings = {
+  logLevel: "info",
+  quoting: { enabled: true, spreadMicro: 20_000, levels: 3 },
+};
 
 export class ConfigError extends Error {
   constructor(readonly problems: readonly string[]) {
@@ -91,6 +108,14 @@ class EnvReader {
     return fallback;
   }
 
+  boolean(name: string, fallback: boolean): boolean {
+    const raw = this.string(name);
+    if (raw === undefined) return fallback;
+    if (raw === "true" || raw === "false") return raw === "true";
+    this.problems.push(`${name} must be true or false`);
+    return fallback;
+  }
+
   oneOf<T extends string>(name: string, allowed: readonly T[], fallback: T): T {
     const raw = this.string(name);
     if (raw === undefined) return fallback;
@@ -98,6 +123,18 @@ class EnvReader {
     if (match !== undefined) return match;
     this.problems.push(`${name} must be one of: ${allowed.join(", ")}`);
     return fallback;
+  }
+
+  /** The runtime keys on top of `base`: a key that is not set keeps its value from `base`. */
+  runtime(base: RuntimeSettings): RuntimeSettings {
+    return {
+      logLevel: this.oneOf("LOG_LEVEL", LOG_LEVELS, base.logLevel),
+      quoting: {
+        enabled: this.boolean("QUOTING_ENABLED", base.quoting.enabled),
+        spreadMicro: this.integer("SPREAD_MICRO", base.quoting.spreadMicro, SPREAD_MICRO_MIN, SPREAD_MICRO_MAX),
+        levels: this.integer("LEVELS", base.quoting.levels, 1, LEVELS_MAX),
+      },
+    };
   }
 }
 
@@ -143,11 +180,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
 
   const port = reader.integer("PORT", 8080, 1, 65535);
-  const logLevel = reader.oneOf("LOG_LEVEL", LOG_LEVELS, "info");
+  const runtime = reader.runtime(DEFAULT_RUNTIME_SETTINGS);
   const shutdownDelayMs = reader.integer("SHUTDOWN_DELAY_MS", 0, 0, MAX_SHUTDOWN_DELAY_MS);
 
   if (reader.problems.length > 0) throw new ConfigError(reader.problems);
-  return { appEnv, isLocal, port, logLevel, tradingUrl, keycloak, tradingPolicy, shutdownDelayMs };
+  return { appEnv, isLocal, port, logLevel: runtime.logLevel, tradingUrl, keycloak, tradingPolicy, quoting: runtime.quoting, shutdownDelayMs };
+}
+
+/** The runtime keys as a config holds them at startup. */
+export function runtimeSettingsOf(config: Config): RuntimeSettings {
+  return { logLevel: config.logLevel, quoting: { ...config.quoting } };
 }
 
 /** The realm's token endpoint for the client-credentials grant. */
