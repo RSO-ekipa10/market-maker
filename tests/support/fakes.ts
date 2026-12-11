@@ -1,8 +1,9 @@
+import { DEFAULT_RUNTIME_SETTINGS } from "../../src/config.js";
 import type { BotBook, BotMarket, Holdings } from "../../src/domain/book.js";
 import { TRADING_DEFAULT_MAX_OFFERS_PER_SIDE } from "../../src/domain/offers.js";
 import type { Offer } from "../../src/domain/offers.js";
 import { MICROS_PER_UNIT } from "../../src/domain/units.js";
-import type { Clock, Logger } from "../../src/usecases/ports.js";
+import type { Clock, Delay, Logger, QuotingSettings, QuotingSettingsSource, Random } from "../../src/usecases/ports.js";
 
 export const EVENT_1 = "0192a4c0-5b10-7c2e-9d41-3f6e8a1b0e01";
 export const MARKET_1 = "0192a4c0-5b10-7c2e-9d41-3f6e8a1b0a01";
@@ -51,7 +52,7 @@ export class RecordingLogger implements Logger {
 }
 
 /** A seeded generator (mulberry32): property tests draw the same books on every run. */
-export class SeededRandom {
+export class SeededRandom implements Random {
   private state: number;
 
   constructor(seed: number) {
@@ -119,4 +120,30 @@ export function bookOf(options: BookOptions = {}): BotBook {
     offersPricedOnSequence: options.offersPricedOnSequence === undefined ? (offers.length > 0 ? tradeSequence : null) : options.offersPricedOnSequence,
     maxOffersPerSide,
   };
+}
+
+/** Quoting settings a test can change between runs, as the runtime configuration does. */
+export class TestSettings implements QuotingSettingsSource {
+  settings: QuotingSettings = { ...DEFAULT_RUNTIME_SETTINGS.quoting };
+
+  current(): QuotingSettings {
+    return { ...this.settings };
+  }
+}
+
+/** Resolves every wait at once and keeps the list of them. */
+export class InstantDelay implements Delay {
+  readonly waits: number[] = [];
+
+  async sleep(ms: number): Promise<void> {
+    this.waits.push(ms);
+    await Promise.resolve();
+  }
+}
+
+/** Always the same number; 0.5 means no jitter. */
+export class FixedRandom implements Random {
+  constructor(readonly fixed = 0.5) {}
+
+  next = (): number => this.fixed;
 }

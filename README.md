@@ -2,7 +2,7 @@
 
 The market-maker bot of **Chance**: a stateless Node.js service (TypeScript, Fastify) without a user interface and
 without a database. So far it has the service skeleton (typed configuration, the health probes, structured logs, a
-graceful shutdown), the pricing of its offers and the client for trading's internal API.
+graceful shutdown), the pricing of its offers, the client for trading's internal API and the quote run of one market.
 
 ## Configuration
 
@@ -15,7 +15,10 @@ value is invalid, and never prints a value. The source of truth is [`src/config.
 | `APP_ENV` | `production` | no | Name of the environment: lowercase letters, digits and dashes. `local` may leave out the settings for trading and Keycloak; any other name requires them |
 | `PORT` | `8080` | no | HTTP port of the health probes |
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
-| `TRADING_URL` | required | no | Base URL of trading's internal port, `http(s)://`, no login; in the cluster `http://trading:8081` (the chart builds it from `trading.host` and `trading.port`) |
+| `QUOTING_ENABLED` | `true` | no | The kill switch: `false` stops every call to trading. The offers already resting stay and keep filling; it does not withdraw them |
+| `SPREAD_MICRO` | `20000` | no | The spread in microcredits per share, 20 000 to 200 000; each side's cheapest offer sits half of it above the reference price. The minimum keeps every level at or above the curve |
+| `LEVELS` | `3` | no | Upper bound of the offers per side, 1 to 10; the levels quoted are `min(LEVELS, maxOffersPerSide of trading's book)` |
+| `TRADING_URL` | required | no | Base URL of trading's internal port, `http(s)://`, no login; in the cluster `http://trading:8081` (the chart builds it from `trading.host` and `trading.port`). Local mode may leave it out: an in-memory client with one open demo market answers |
 | `KEYCLOAK_URL` | required | no | Keycloak base URL, for the bot's service token (in the cluster `http://identity:8080`). Local mode needs it once `TRADING_URL` is set |
 | `KEYCLOAK_REALM` | required with `KEYCLOAK_URL` | no | Realm name |
 | `MARKET_MAKER_CLIENT_ID` | `market-maker` | no | The service-account client of this service |
@@ -103,6 +106,17 @@ On SIGTERM or SIGINT:
 
 A second signal changes nothing.
 
+## One replica, no state
+
+- **No database, no inbox.** The holdings and the offers live in trading (ADR-041). A quote run starts from a fresh read,
+  so a duplicate or late notice costs one read. The only state in the process is in memory: a queue per market that runs
+  one quote at a time, where a request that finds a run already waiting shares it.
+- **Exactly one replica, with `strategy: Recreate`.** Trading checks `basedOnSequence` against trades only, and a
+  replacement does not change the trade sequence. Two bots on one market would both get `200` and the last would win; with
+  different settings or different code they would swap the book between their ladders on every trigger. So the chart fixes
+  one replica and stops the old Pod before it starts the new one. The price is a short gap in each deploy, during which the
+  resting offers keep filling.
+
 ## Run locally
 
 Node.js 24 is required.
@@ -128,6 +142,8 @@ npm test             # npm test -- --coverage for the report (80 % gate on lines
   quote leaves resting), a pair never costs less than 1 credit (including the YES/NO round trip at the narrowest
   spread), and the books at 0.01, 0.02, 0.98 and 0.99.
 
+- **The use cases** run against an in-memory trading client that follows trading's internal API: stale sequences,
+  refusals, trades that fill the cheapest offer first, a market whose reads fail. The same client serves the local mode.
 - **The trading client** runs against an injected `fetch`: every status of the three endpoints, retries only for reads and
   only on transient answers, the circuit breaker (and which calls it turned away without a request), no redirect, no token
   in a log. A real HTTP server covers the wire format, timeouts and a refused connection.
@@ -144,8 +160,8 @@ The chart is checked the way the pipeline checks it: `helm lint helm -f helm/val
 | Folder | Holds | May import |
 |---|---|---|
 | `src/domain` | Units, the book, the offers, the pricing; no I/O | nothing outside the domain |
-| `src/usecases` | The ports (interfaces) and the errors they throw | nothing outside the layer |
-| `src/adapters` | The trading client with its token provider | use cases and domain |
+| `src/usecases` | The quote run; the ports (interfaces) and the errors they throw | the domain |
+| `src/adapters` | The trading client with its token provider, the clock and delay, an in-memory trading client for local runs and tests | use cases and domain |
 | `src/web` | The health routes | use cases |
 | `src/main.ts` | Composition root | everything |
 | `src/config.ts`, `src/shutdown.ts`, `src/logger.ts` | Typed configuration, the shutdown sequence (its steps are passed in, so it is tested with fake timers), the structured logger (credentials redacted) | the logger port |

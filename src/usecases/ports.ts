@@ -1,5 +1,6 @@
 import type { BotBook, BotMarket } from "../domain/book.js";
 import type { Offer } from "../domain/offers.js";
+import type { PricingSettings } from "../domain/pricing.js";
 
 // Ports: what the inner layers need from the outside, as interfaces. The adapters implement them, src/main.ts wires
 // them, the tests replace them with fakes.
@@ -15,6 +16,20 @@ export interface Logger {
 export interface Clock {
   now(): Date;
 }
+
+/** Waits between two attempts. A test resolves it at once and notes the wait. */
+export type Delay = { sleep: (ms: number) => Promise<void> };
+
+/** A number in [0, 1). Only the jitter of a wait draws from it. */
+export type Random = { next: () => number };
+
+/** The settings that may change while the bot runs: read at the start of every quote run. */
+export interface QuotingSettings extends PricingSettings {
+  /** The kill switch. Off, the bot makes no call to trading; the offers already resting stay and keep filling. */
+  enabled: boolean;
+}
+
+export type QuotingSettingsSource = { current: () => QuotingSettings };
 
 /** Goes out with every call to trading as X-Correlation-Id, so that trading's logs tie the call to what triggered it. */
 export type CallContext = { correlationId: string };
@@ -61,4 +76,15 @@ export interface TradingClient {
   /** Resolves to null for a 404. */
   getBotBook: (marketId: string, context: CallContext) => Promise<BotBook | null>;
   replaceBotOrders: (marketId: string, request: ReplaceOffersRequest, context: CallContext) => Promise<ReplaceResult>;
+}
+
+/** What a quote run needs. */
+export interface QuoteDeps {
+  logger: Logger;
+  clock: Clock;
+  trading: TradingClient;
+  settings: QuotingSettingsSource;
+  /** Pause and jitter of the wait after a stale answer. */
+  delay: Delay;
+  random: Random;
 }
