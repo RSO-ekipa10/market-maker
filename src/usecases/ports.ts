@@ -8,3 +8,7 @@ export interface Logger {
   warn(fields: object, message: string): void;
   error(fields: object, message: string): void;
 }
+
+export interface Clock {
+  now(): Date;
+}

@@ -2,13 +2,26 @@ import type { BotBook, BotMarket, Holdings } from "../../src/domain/book.js";
 import { TRADING_DEFAULT_MAX_OFFERS_PER_SIDE } from "../../src/domain/offers.js";
 import type { Offer } from "../../src/domain/offers.js";
 import { MICROS_PER_UNIT } from "../../src/domain/units.js";
-import type { Logger } from "../../src/usecases/ports.js";
+import type { Clock, Logger } from "../../src/usecases/ports.js";
 
 export const EVENT_1 = "0192a4c0-5b10-7c2e-9d41-3f6e8a1b0e01";
 export const MARKET_1 = "0192a4c0-5b10-7c2e-9d41-3f6e8a1b0a01";
 export const MARKET_2 = "0192a4c0-5b10-7c2e-9d41-3f6e8a1b0a02";
 export const TENANT_A = "0192a4c0-5b10-7c2e-9d41-3f6e8a1b0c0a";
 export const TENANT_B = "0192a4c0-5b10-7c2e-9d41-3f6e8a1b0c0b";
+
+/** A clock that only moves when a test says so. */
+export class TestClock implements Clock {
+  constructor(private time = new Date("2026-12-01T09:00:00.000Z")) {}
+
+  now(): Date {
+    return new Date(this.time);
+  }
+
+  advanceMs(ms: number): void {
+    this.time = new Date(this.time.getTime() + ms);
+  }
+}
 
 type Level = "debug" | "info" | "warn" | "error";
 
