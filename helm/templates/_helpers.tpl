@@ -45,3 +45,8 @@ periodSeconds: {{ .periodSeconds }}
 timeoutSeconds: {{ .timeoutSeconds }}
 failureThreshold: {{ .failureThreshold }}
 {{- end -}}
+
+{{/* The base URL of trading's internal port, TRADING_URL. */}}
+{{- define "market-maker.tradingUrl" -}}
+http://{{ .Values.trading.host }}:{{ .Values.trading.port }}
+{{- end -}}

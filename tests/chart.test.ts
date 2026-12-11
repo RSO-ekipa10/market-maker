@@ -12,6 +12,7 @@ interface Schema {
     replicaCount: { const: number };
     env: { additionalProperties: boolean; properties: Record<string, unknown> };
   };
+  required: string[];
 }
 const schema = JSON.parse(read("helm/values.schema.json")) as Schema;
 
@@ -36,8 +37,15 @@ describe("the values schema", () => {
     expect(schema.properties.replicaCount.const).toBe(1);
   });
 
-  it("refuses a key of env it does not list, so PORT has one source", () => {
+  it("refuses a key of env it does not list, so PORT and TRADING_URL have one source", () => {
     expect(schema.properties.env.additionalProperties).toBe(false);
     expect(Object.keys(schema.properties.env.properties)).not.toContain("PORT");
+    expect(Object.keys(schema.properties.env.properties)).not.toContain("TRADING_URL");
+  });
+
+  it("requires the trading block that TRADING_URL is built from, and keeps the client secret out of env", () => {
+    expect(schema.required).toContain("trading");
+    expect(Object.keys(schema.properties.env.properties)).not.toContain("MARKET_MAKER_CLIENT_SECRET");
+    expect(read("helm/templates/configmap.yaml")).toContain('TRADING_URL: {{ include "market-maker.tradingUrl" . | quote }}');
   });
 });

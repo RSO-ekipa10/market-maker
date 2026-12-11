@@ -17,17 +17,33 @@ service:
   port: 8080
 
 # Startup settings that are not secret; they become a ConfigMap, all as strings. The environment is read once at start,
-# so a change restarts the Pod. README.md describes each key, the schema bounds it like src/config.ts does, and PORT
-# comes from service.port (the schema refuses it here).
+# so a change restarts the Pod. README.md describes each key, the schema bounds it like src/config.ts does. PORT and
+# TRADING_URL are rendered from service.port and trading below, so the schema refuses them here.
 env:
   APP_ENV: production
+  KEYCLOAK_URL: http://identity:8080
+  KEYCLOAK_REALM: chance
+  MARKET_MAKER_CLIENT_ID: market-maker
+  # Calls to trading: timeout per attempt, retries of a read after the first attempt (a write is never retried), and the
+  # circuit breaker (consecutive failures that open it, milliseconds until one call may try again).
+  TRADING_TIMEOUT_MS: "3000"
+  TRADING_RETRIES: "2"
+  TRADING_CIRCUIT_FAILURES: "5"
+  TRADING_CIRCUIT_HALF_OPEN_MS: "10000"
   # After SIGTERM readiness answers 503 and the Pod keeps working this long before it closes. Nothing routes requests
   # to the bot, so 0 is enough; even the maximum (15000) plus the 10 s a close may take fits into the Deployment's
   # terminationGracePeriodSeconds of 30.
   SHUTDOWN_DELAY_MS: "0"
 
-# Secret that carries the settings kept out of values. The pipeline fills it from the organization secret
-# MARKET_MAKER_ENV. It is optional, so the chart also renders and starts without it.
+# Trading's internal port, where the bot makes its three calls: TRADING_URL becomes http://<host>:<port>. The internal API
+# has a port of its own, which the gateway does not route. Has to match trading's service.internalPort.
+trading:
+  host: trading
+  port: 8081
+
+# Secret that carries the settings kept out of values: MARKET_MAKER_CLIENT_SECRET, the secret of the Keycloak client
+# market-maker. The pipeline fills it from the organization secret MARKET_MAKER_ENV. It is optional, so the chart also
+# renders without it; the service then refuses to start and names the missing setting.
 existingSecret: market-maker-env
 
 # Extra Pod annotations. The pipeline adds checksum/app-env, which restarts the Pod when the Secret changes.
