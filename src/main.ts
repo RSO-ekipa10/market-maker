@@ -1,4 +1,5 @@
-import { ConfigError, loadConfig } from "./config.js";
+import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
+import { ConfigError, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./config.js";
 import type { Config } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
@@ -26,6 +27,24 @@ async function start(): Promise<void> {
   const log = createLogger(config.logLevel);
   log.info({ appEnv: config.appEnv }, "Starting market-maker");
 
+  const startup = runtimeSettingsOf(config);
+  const rules = new RuntimeSettingsHolder(startup);
+  const runtimeConfig = config.runtimeConfigFile
+    ? new RuntimeConfigWatcher({
+        path: config.runtimeConfigFile,
+        everyMs: config.runtimeConfigPollMs,
+        startup,
+        envKeys: runtimeKeysInEnv(process.env),
+        inForce: () => rules.get(),
+        logger: log,
+        apply: (settings) => {
+          rules.set(settings);
+          log.level = settings.logLevel;
+        },
+      })
+    : null;
+  await runtimeConfig?.start();
+
   let draining = false;
   const server = buildHealthApp({
     logger: log,
@@ -42,6 +61,7 @@ async function start(): Promise<void> {
       drain: () => {
         draining = true;
       },
+      stopRuntimeConfig: () => runtimeConfig?.stop() ?? Promise.resolve(),
       closeServer: () => server.close(),
     },
     { logger: log, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },

@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
+import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
+import { RUNTIME_KEYS, loadConfig } from "../src/config.js";
 
 // Text checks on the chart files: helm lint and kubeconform pass without any of this, so nothing else would notice a
 // dropped digest or a loosened schema.
@@ -11,6 +13,7 @@ interface Schema {
     image: { additionalProperties: boolean; properties: { digest: { pattern: string } } };
     replicaCount: { const: number };
     env: { additionalProperties: boolean; properties: Record<string, unknown> };
+    runtime: { additionalProperties: boolean; properties: Record<string, { pattern?: string; enum?: string[] }> };
   };
   required: string[];
 }
@@ -46,6 +49,49 @@ describe("the values schema", () => {
   it("requires the trading block that TRADING_URL is built from, and keeps the client secret out of env", () => {
     expect(schema.required).toContain("trading");
     expect(Object.keys(schema.properties.env.properties)).not.toContain("MARKET_MAKER_CLIENT_SECRET");
-    expect(read("helm/templates/configmap.yaml")).toContain('TRADING_URL: {{ include "market-maker.tradingUrl" . | quote }}');
+    expect(read("helm/templates/configmap.yaml")).toContain('"TRADING_URL" (include "market-maker.tradingUrl" .)');
+  });
+});
+
+describe("the runtime file", () => {
+  const values = parse(read("helm/values.yaml")) as { runtime: Record<string, string>; env: Record<string, string> };
+
+  it("is a block that the schema requires and limits to the runtime keys of the bot", () => {
+    expect(schema.required).toContain("runtime");
+    expect(schema.properties.runtime.additionalProperties).toBe(false);
+    expect(Object.keys(schema.properties.runtime.properties).sort()).toEqual([...RUNTIME_KEYS].sort());
+    expect(Object.keys(values.runtime).sort()).toEqual([...RUNTIME_KEYS].sort());
+    for (const file of ["values-dev.yaml", "values-prod.yaml"]) {
+      const overrides = (parse(read(`helm/${file}`)) as { runtime?: Record<string, string> }).runtime ?? {};
+      expect(RUNTIME_KEYS).toEqual(expect.arrayContaining(Object.keys(overrides)));
+    }
+  });
+
+  it("holds values that the bot itself accepts at startup, and the schema refuses what the bot refuses", () => {
+    expect(() => loadConfig({ TRADING_URL: "http://t:1", KEYCLOAK_URL: "http://k:1", KEYCLOAK_REALM: "r", MARKET_MAKER_CLIENT_SECRET: "x", ...values.runtime })).not.toThrow(); // hooks:allow test value
+    const { SPREAD_MICRO, LEVELS, QUOTING_ENABLED, LOG_LEVEL } = schema.properties.runtime.properties;
+    const accepts = (rule: { pattern?: string }, value: string): boolean => new RegExp(rule.pattern ?? "").test(value);
+    expect(["20000", "200000", "99999"].map((value) => accepts(SPREAD_MICRO!, value))).toEqual([true, true, true]);
+    expect(["19999", "200001", "0.02", ""].map((value) => accepts(SPREAD_MICRO!, value))).toEqual([false, false, false, false]);
+    expect(["1", "10"].every((value) => accepts(LEVELS!, value))).toBe(true);
+    expect(["0", "11", "03"].some((value) => accepts(LEVELS!, value))).toBe(false);
+    expect(QUOTING_ENABLED!.enum).toEqual(["true", "false"]);
+    expect(LOG_LEVEL!.enum).toContain("info");
+  });
+
+  it("keeps RUNTIME_CONFIG_FILE out of env, because the chart renders it from the mount", () => {
+    expect(Object.keys(schema.properties.env.properties)).not.toContain("RUNTIME_CONFIG_FILE");
+    expect(Object.keys(values.env)).not.toContain("RUNTIME_CONFIG_FILE");
+    expect(read("helm/templates/configmap.yaml")).toContain('"RUNTIME_CONFIG_FILE" (include "market-maker.runtimeFile" .)');
+  });
+
+  it("is mounted as a directory and left out of the checksum, so a change does not restart the Pod", () => {
+    const deployment = read("helm/templates/deployment.yaml");
+    const withoutComments = deployment.replace(/^\s*#.*$/gm, "");
+    expect(deployment).toMatch(/name: runtime, mountPath: \{\{ include "market-maker.runtimeMount" \. \}\}/);
+    expect(withoutComments).not.toContain("subPath");
+    const sums = [...deployment.matchAll(/include \(print \$\.Template\.BasePath "([^"]+)"\)/g)].map((match) => match[1]);
+    expect(sums).toEqual(["/configmap.yaml"]);
+    expect(read("helm/templates/runtime-configmap.yaml")).toContain("runtime.env: |");
   });
 });

@@ -1,13 +1,11 @@
 # Production. image.* comes from the pipeline; settings that must stay secret are in the Secret market-maker-env
 # (organization secret MARKET_MAKER_ENV).
-env:
-  APP_ENV: production
-
 replicaCount: 1
+env: {APP_ENV: production}
+
+# Written out, so a change of a runtime key is a reviewed line of this file.
+runtime: {SPREAD_MICRO: "20000", LEVELS: "3", QUOTING_ENABLED: "true", LOG_LEVEL: info}
 
 resources:
-  limits:
-    memory: 256Mi
-  requests:
-    cpu: 50m
-    memory: 96Mi
+  limits: {memory: 256Mi}
+  requests: {cpu: 50m, memory: 96Mi}

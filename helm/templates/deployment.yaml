@@ -11,7 +11,8 @@ spec:
   template:
     metadata:
       annotations:
-        # The settings are read at startup only, so a changed ConfigMap has to restart the Pod.
+        # The settings are read at startup only, so a changed ConfigMap has to restart the Pod. The runtime ConfigMap is
+        # left out of the sum on purpose: the service re-reads its file.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -24,6 +25,8 @@ spec:
       terminationGracePeriodSeconds: 30
       volumes:
         - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
+        - name: runtime
+          configMap: {name: {{ include "market-maker.runtimeName" . }}}
       containers:
         - name: market-maker
           envFrom:
@@ -38,6 +41,9 @@ spec:
           {{- end }}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
+            # The whole directory, never a subPath: the kubelet updates a ConfigMap by swapping a link, and a subPath
+            # mount would show the first content until the Pod dies.
+            - {name: runtime, mountPath: {{ include "market-maker.runtimeMount" . }}, readOnly: true}
           securityContext: {{- include "market-maker.containerSecurityContext" . | nindent 12 }}
           resources: {{- toYaml .Values.resources | nindent 12 }}
   selector:

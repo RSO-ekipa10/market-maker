@@ -3,7 +3,7 @@
   "title": "market-maker chart values",
   "type": "object",
   "additionalProperties": false,
-  "required": ["replicaCount", "image", "service", "env", "trading", "existingSecret", "resources", "probes", "smokeTest"],
+  "required": ["replicaCount", "image", "service", "env", "runtime", "trading", "existingSecret", "resources", "probes", "smokeTest"],
   "definitions": {
     "probe": {
       "type": "object",
@@ -37,7 +37,7 @@
     "service": { "type": "object", "properties": { "port": { "type": "integer", "minimum": 1, "maximum": 65535 } }, "required": ["port"], "additionalProperties": false },
     "env": {
       "type": "object",
-      "description": "Startup settings that are not secret, limited like src/config.ts limits them. Other keys are refused; PORT and TRADING_URL are rendered by the chart, and the client secret belongs in the Secret named by existingSecret.",
+      "description": "Startup settings that are not secret, limited like src/config.ts limits them. Other keys are refused; PORT, TRADING_URL and RUNTIME_CONFIG_FILE are rendered by the chart, and the client secret belongs in the Secret named by existingSecret.",
       "additionalProperties": false,
       "properties": {
         "APP_ENV": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "not": { "enum": ["local"] }, "description": "Lowercase letters, digits and dashes, and not local." },
@@ -48,7 +48,19 @@
         "TRADING_RETRIES": { "type": "string", "pattern": "^([0-9]|10)$", "description": "0 to 10" },
         "TRADING_CIRCUIT_FAILURES": { "type": "string", "pattern": "^([1-9][0-9]?|100)$", "description": "1 to 100" },
         "TRADING_CIRCUIT_HALF_OPEN_MS": { "type": "string", "pattern": "^([1-9][0-9]{3,4}|[1-5][0-9]{5}|600000)$", "description": "1000 to 600000" },
+        "RUNTIME_CONFIG_POLL_MS": { "type": "string", "pattern": "^([1-9][0-9]{3,5}|[1-2][0-9]{6}|3[0-5][0-9]{5}|3600000)$", "description": "1000 to 3600000" },
         "SHUTDOWN_DELAY_MS": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,3}|1[0-4][0-9]{3}|15000)$", "description": "0 to 15000: with the 10 s a close may take, it has to fit into terminationGracePeriodSeconds (30)." }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "description": "The keys the bot applies without a restart, bounded like src/config.ts bounds them. A key that is left out keeps the bot's default.",
+      "additionalProperties": false,
+      "properties": {
+        "LOG_LEVEL": { "enum": ["fatal", "error", "warn", "info", "debug", "trace", "silent"], "type": "string" },
+        "QUOTING_ENABLED": { "enum": ["true", "false"], "type": "string", "description": "The kill switch. Anything but true or false stops quoting in the bot, so the chart refuses it." },
+        "SPREAD_MICRO": { "type": "string", "pattern": "^(2[0-9]{4}|[3-9][0-9]{4}|1[0-9]{5}|200000)$", "description": "20000 to 200000, in microcredits per share" },
+        "LEVELS": { "type": "string", "pattern": "^([1-9]|10)$", "description": "1 to 10" }
       }
     },
     "trading": {

@@ -13,12 +13,14 @@ export interface ShutdownOptions {
   timeoutMs?: number;
 }
 
-/** The two actions a shutdown performs; main.ts passes the real ones, tests pass recorders. */
+/** The actions a shutdown performs, in this order; main.ts passes the real ones, tests pass recorders. */
 export interface ShutdownSteps {
-  /** Stops accepting connections and waits for open ones. */
-  closeServer: () => Promise<void>;
   /** From here on readiness answers 503. */
   drain: () => void;
+  /** Stops reading the runtime file, so no settings change while the server closes. */
+  stopRuntimeConfig: () => Promise<void>;
+  /** Stops accepting connections and waits for open ones. */
+  closeServer: () => Promise<void>;
 }
 
 type SignalName = "SIGTERM" | "SIGINT";
@@ -43,9 +45,9 @@ export function registerShutdownSignals(
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Builds the shutdown routine: drain, pause for `delayMs`, close the server, exit 0. A watchdog armed at the drain
- * exits with 1 if all that outlasts `delayMs + timeoutMs`; it is unref'd so it cannot hold the process open. A step
- * that throws also exits with 1. Calls after the first are no-ops.
+ * Builds the shutdown routine: drain, pause for `delayMs`, stop the runtime file watcher, close the server, exit 0. A
+ * watchdog armed at the drain exits with 1 if all that outlasts `delayMs + timeoutMs`; it is unref'd so it cannot hold
+ * the process open. A step that throws also exits with 1. Calls after the first are no-ops.
  */
 export function createShutdown(steps: ShutdownSteps, options: ShutdownOptions): (signal: string) => Promise<void> {
   const { logger, delayMs, exit } = options;
@@ -68,7 +70,7 @@ export function createShutdown(steps: ShutdownSteps, options: ShutdownOptions): 
     let code = 0;
     try {
       if (delayMs > 0) await pause(delayMs);
-      await steps.closeServer();
+      for (const stop of [steps.stopRuntimeConfig, steps.closeServer]) await stop();
       logger.info({}, "Stopped");
     } catch (error) {
       logger.error({ err: error }, "Shutdown failed");
