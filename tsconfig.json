@@ -1,6 +1,6 @@
 // Type-checks src, tests and the tool configs without emitting. The build uses tsconfig.build.json and compiles src only.
 {
-  "include": ["src", "tests", "vitest.config.ts"],
+  "include": ["src", "tests", "vitest.config.ts", "vitest.integration.config.ts"],
   "compilerOptions": {
     "noEmit": true,
     "target": "ES2023",
