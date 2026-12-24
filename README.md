@@ -98,19 +98,11 @@ and a change restarts the Pod. `helm/values.schema.json` bounds each key as `src
 
 ### Changing a runtime key in the cluster
 
-The usual way is a release. It changes the key in the runtime ConfigMap `market-maker-runtime` and leaves everything
-else of the release as it is:
-
-```bash
-helm upgrade market-maker ./helm -n prod --reuse-values --set-string runtime.SPREAD_MICRO=40000
-```
-
-Run the same command with `--dry-run=server` first to see what the cluster would change. The bot applies the new file
-within about a minute (the kubelet refreshes the mounted ConfigMap, then the next poll reads it) and does not restart.
-
-Editing the ConfigMap by hand (`kubectl -n prod edit configmap market-maker-runtime`) is for an incident only, for
-example setting `QUOTING_ENABLED=false` at once. Either way the next deploy from the pipeline renders the values in Git
-again and undoes a change made in the cluster. A lasting change goes into `helm/values-prod.yaml` through a pull request.
+Argo CD runs the chart, so a key changes in Git: a pull request in the repository
+[`deployments`](https://github.com/RSO-ekipa10/deployments) sets it under `settings` of the service in `apps/values.yaml`, for
+example `"runtime.SPREAD_MICRO": "40000"` or `"runtime.QUOTING_ENABLED": "false"`. The quotes stay, because the chart
+takes text only. The bot applies the new value within about a minute of the change reaching the cluster and does not
+restart. A change made by hand in the cluster is undone.
 
 ## Health
 
@@ -329,7 +321,10 @@ The lint fails when an inner layer imports an outer one.
 ## Delivery
 
 Pull requests run lint, type check, tests with coverage, chart checks and an image build. A merge to `main` builds the
-image once and pushes it to Docker Hub; nothing is deployed yet. The steps live in the organization's shared workflow;
+image once, pushes it to Docker Hub and releases the version: the pipeline writes the commit and the image digest into
+the repository [`deployments`](https://github.com/RSO-ekipa10/deployments), from where Argo CD brings it into the namespace `prod` and runs
+the smoke test of the chart. A version that fails is taken back. To go back by hand, revert the release commit there, or
+run the pipeline here with the older commit. The steps live in the organization's shared workflow;
 see [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). The image holds `dist/` and the production
 dependencies and runs as a non-root user on a read-only file system.
 
@@ -339,17 +334,16 @@ The Service exists only so the smoke test can reach `GET /health/ready` by name;
 NetworkPolicy admits that smoke test Pod to the HTTP port and the monitoring namespace to the metrics port, and lets the bot reach only trading's internal port, NATS, the
 identity provider and DNS; it picks them by the Pod labels in `networkPolicy.egress` and needs a network policy engine in
 the cluster. The runtime ConfigMap is mounted as a directory, and a change to it does not
-restart the Pod. The optional Secret `market-maker-env` (`MARKET_MAKER_CLIENT_SECRET`) is created by the pipeline from
-the organization secret `MARKET_MAKER_ENV` and is never part of the chart; the pipeline also passes the image tag and
+restart the Pod. The optional Secret `market-maker-env` (`MARKET_MAKER_CLIENT_SECRET`) is created by `deployments` from
+the organization secret `MARKET_MAKER_ENV` and is never part of the chart; the release names the image by tag and
 digest.
 
 ## Follow-ups
 
 Recorded, not built:
 
-- **Before the first deploy.** The organization secret `MARKET_MAKER_ENV` needs `MARKET_MAKER_CLIENT_SECRET`, with the
-  secret that the identity provider's realm has for the client `market-maker`. Merges only build the image until the
-  pipeline's `deploy` input is switched on.
+- **Before it can trade.** The organization secret `MARKET_MAKER_ENV` needs `MARKET_MAKER_CLIENT_SECRET`, with the
+  secret that the identity provider's realm has for the client `market-maker`.
 - **NATS logins.** The broker has none, so its NetworkPolicy is the only control. With logins the bot needs the right to
   create and consume the durable consumer `market-maker` on the streams `MARKETS` and `TRADING`.
 - **Network policy engine.** Without one in the cluster the NetworkPolicy has no effect.
