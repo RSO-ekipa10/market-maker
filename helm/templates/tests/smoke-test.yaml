@@ -1,7 +1,7 @@
 {{- $name := include "market-maker.fullname" . -}}
 {{- $url := printf "http://%s:%v%s" $name .Values.service.port .Values.probes.readiness.path -}}
-# Runs on "helm test" after each deploy: fetches the readiness endpoint through the Service. Readiness is 200 unless the
-# bot is draining and touches nothing external, so success means the process is up. A failure rolls the release back.
+# Runs after every release: fetches the readiness endpoint through the Service. Readiness is 200 unless the bot is
+# draining and touches nothing external, so success means the process is up. When it fails, the version is taken back.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -9,6 +9,9 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    # Argo CD skips Helm's test hooks, so it gets its own: after every sync, and a failure fails the sync.
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
   labels:
     app.kubernetes.io/component: smoke-test
     {{- include "market-maker.labels" . | nindent 4 }}
@@ -19,7 +22,8 @@ spec:
   containers:
     - image: {{ .Values.smokeTest.image }}
       name: smoke-test
-      command: [wget, -q, -T, "5", -O, "-", {{ $url | quote }}]
+      # The network rules of a new Pod take a moment to apply, so its first connection may be refused.
+      command: [sh, -c, 'for attempt in 1 2 3 4 5; do wget -q -T 5 -O - "$0" && exit 0; sleep 2; done; exit 1', {{ $url | quote }}]
       resources:
         limits: {memory: 32Mi}
         requests: {cpu: 10m, memory: 16Mi}
