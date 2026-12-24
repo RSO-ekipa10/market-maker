@@ -65,12 +65,11 @@ runtime:
   LOG_LEVEL: info
 
 # Secret that carries the settings kept out of values: MARKET_MAKER_CLIENT_SECRET, the secret of the Keycloak client
-# market-maker. The pipeline fills it from the organization secret MARKET_MAKER_ENV. It is optional, so the chart also
-# renders without it; the service then refuses to start and names the missing setting.
+# market-maker. The repository deployments fills it from the organization secret MARKET_MAKER_ENV. It is optional, so
+# the chart also renders without it; the service then refuses to start and names the missing setting.
 existingSecret: market-maker-env
 
-# Extra Pod annotations. The pipeline adds checksum/app-env, which restarts the Pod when the Secret changes. The
-# prometheus.io/* ones are the chart's own, from metrics.port, and are refused here.
+# Extra Pod annotations. The prometheus.io/* ones are the chart's own, from metrics.port, and are refused here.
 podAnnotations: {}
 
 resources:
