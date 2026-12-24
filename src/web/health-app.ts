@@ -62,6 +62,8 @@ export function buildHealthApp({ logger, checks, metrics }: HealthAppDeps): Fast
     frameworkErrors: (error: FastifyError, request, reply) => {
       const status = isClientError(error.statusCode) ? error.statusCode : 400;
       reject(request, reply, status, "bad_request", "The request URL is invalid");
+      // No hook runs for this answer, so the metrics are told here.
+      app.recordFrameworkError?.(request, reply);
     },
   });
 

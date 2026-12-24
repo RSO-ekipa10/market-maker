@@ -140,7 +140,8 @@ platform (prom-client 15).
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
 
 - The bot's HTTP surface is the three probes, so the request series count the probes (`route` is `/health/ready` and so
-  on) and the `404` of any other path (`route` is `unmatched`; a raw URL never becomes a label value).
+  on), the `404` of any other path and the `400` of a malformed URL, which Fastify answers without any hook (`route` is
+  `unmatched` for both; a raw URL never becomes a label value).
 - `tenant` is always `none`: the bot verifies no token, and it never takes a tenant from a header or a body.
 - `outcome` is how one quote run of one market ended: `quoted`, `unchanged` (no `PUT` needed), `stopped`, `not_ready`,
   `not_found`, `disabled` (the kill switch), `contended` (every attempt met a stale sequence), `refused`, or `error`
