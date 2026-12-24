@@ -15,6 +15,7 @@ const PRODUCTION = {
   KEYCLOAK_REALM: "chance",
   KEYCLOAK_URL: "http://keycloak:8080",
   MARKET_MAKER_CLIENT_SECRET: "test-secret", // hooks:allow test value
+  NATS_URL: "nats://nats:4222",
   TRADING_URL: "http://trading:8081/",
 };
 
@@ -38,6 +39,7 @@ describe("loadConfig", () => {
       logLevel: "info",
       runtimeConfigFile: null,
       runtimeConfigPollMs: 10_000,
+      natsUrl: "nats://nats:4222",
       tradingUrl: "http://trading:8081",
       keycloak: { url: "http://keycloak:8080", realm: "chance", clientId: "market-maker", clientSecret: PRODUCTION.MARKET_MAKER_CLIENT_SECRET },
       tradingPolicy: { timeoutMs: 3000, retries: 2, circuitFailures: 5, circuitHalfOpenMs: 10_000 },
@@ -48,16 +50,16 @@ describe("loadConfig", () => {
     expect(keycloakTokenUrl(config.keycloak!)).toBe("http://keycloak:8080/realms/chance/protocol/openid-connect/token");
   });
 
-  it("requires trading and Keycloak outside local mode and names every problem", () => {
-    expect(problemsOf({})).toEqual([expect.stringContaining("TRADING_URL"), expect.stringContaining("KEYCLOAK_URL")]);
+  it("requires NATS, trading and Keycloak outside local mode and names every problem", () => {
+    expect(problemsOf({})).toEqual([expect.stringContaining("NATS_URL"), expect.stringContaining("TRADING_URL"), expect.stringContaining("KEYCLOAK_URL")]);
     expect(problemsOf({ ...PRODUCTION, KEYCLOAK_REALM: "", MARKET_MAKER_CLIENT_SECRET: "" })).toEqual([
       "KEYCLOAK_REALM is required when KEYCLOAK_URL is set",
       "MARKET_MAKER_CLIENT_SECRET is required when KEYCLOAK_URL is set",
     ]);
   });
 
-  it("runs locally without trading, but wants Keycloak as soon as TRADING_URL is set", () => {
-    expect(loadConfig({ APP_ENV: "local" })).toMatchObject({ isLocal: true, tradingUrl: null, keycloak: null });
+  it("runs locally without NATS and trading, but wants Keycloak as soon as TRADING_URL is set", () => {
+    expect(loadConfig({ APP_ENV: "local" })).toMatchObject({ isLocal: true, natsUrl: null, tradingUrl: null, keycloak: null });
     expect(problemsOf({ APP_ENV: "local", TRADING_URL: "http://localhost:8091" })).toEqual([expect.stringContaining("KEYCLOAK_URL is required when TRADING_URL")]);
   });
 
@@ -78,6 +80,8 @@ describe("loadConfig", () => {
   });
 
   it.each([
+    ["NATS_URL", "http://nats:4222"],
+    ["NATS_URL", "nats://user:pw@nats:4222"],
     ["TRADING_URL", "ftp://trading"],
     ["TRADING_URL", "http://user:pw@trading:8081"],
     ["KEYCLOAK_URL", "keycloak:8080"],

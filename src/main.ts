@@ -1,4 +1,6 @@
 import { FakeTradingClient } from "./adapters/fake/fake-trading-client.js";
+import { JetStreamConsumer, MARKETS_CONSUMER, TRADING_CONSUMER } from "./adapters/nats/jetstream-consumer.js";
+import { handleMarketMessage } from "./adapters/nats/message-handlers.js";
 import { RecheckScheduler } from "./adapters/recheck-scheduler.js";
 import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
 import { mathRandom, newCorrelationId, systemClock, systemDelay } from "./adapters/system.js";
@@ -9,7 +11,9 @@ import type { Config } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import type { Logger, TradingClient } from "./usecases/ports.js";
+import type { ReactToMarketEventUseCase } from "./usecases/use-cases.js";
 import { QuoteMarket } from "./usecases/quote-market.js";
+import { ReactToMarketEvent } from "./usecases/react-to-market-event.js";
 import { RecheckOpenMarkets } from "./usecases/recheck-open-markets.js";
 import { buildHealthApp } from "./web/health-app.js";
 
@@ -46,7 +50,20 @@ function buildTrading(config: Config, logger: Logger): TradingClient {
   return new TradingHttpClient({ baseUrl: config.tradingUrl, tokens, policy: config.tradingPolicy, logger });
 }
 
+/** One durable consumer for each stream; none without a broker, which only APP_ENV=local may leave out. */
+function buildConsumers(config: Config, react: ReactToMarketEventUseCase, logger: Logger): JetStreamConsumer[] {
+  const url = config.natsUrl;
+  if (url === null) {
+    logger.warn({}, "NATS_URL is not set: no events are consumed, only the periodic check quotes (APP_ENV=local)");
+    return [];
+  }
+  const handle = (data: Uint8Array) => handleMarketMessage(data, react, logger);
+  return [MARKETS_CONSUMER, TRADING_CONSUMER].map((spec) => new JetStreamConsumer({ url, spec, handle, logger }));
+}
+
 async function start(): Promise<void> {
+  // Before anything connects: events older than this are left to the start-up check.
+  const startedAt = systemClock.now();
   const config = readConfig();
   const log = createLogger(config.logLevel);
   log.info({ appEnv: config.appEnv }, "Starting market-maker");
@@ -71,6 +88,7 @@ async function start(): Promise<void> {
 
   const trading = buildTrading(config, log);
   const quote = new QuoteMarket({ trading, settings: rules, clock: systemClock, delay: systemDelay, random: mathRandom, logger: log });
+  const consumers = buildConsumers(config, new ReactToMarketEvent(quote, startedAt), log);
   const scheduler = new RecheckScheduler({
     recheck: new RecheckOpenMarkets({ trading, settings: rules, quote, logger: log }),
     settings: rules,
@@ -82,19 +100,25 @@ async function start(): Promise<void> {
   const server = buildHealthApp({
     logger: log,
     checks: {
-      // No broker is wired yet.
-      brokerState: () => "not_configured",
+      brokerState: () => {
+        if (consumers.length === 0) return "not_configured";
+        return consumers.every((consumer) => consumer.isConsuming()) ? "connected" : "disconnected";
+      },
       isDraining: () => draining,
     },
   });
   await server.listen({ host: "0.0.0.0", port: config.port });
-  // Last: the start-up check reads every open market at once.
+  // Last: events and the start-up check lead to calls at once.
+  for (const consumer of consumers) consumer.start();
   scheduler.start();
 
   const shutdown = createShutdown(
     {
       drain: () => {
         draining = true;
+      },
+      stopConsumers: async () => {
+        await Promise.all(consumers.map((consumer) => consumer.stop()));
       },
       stopRecheck: () => scheduler.stop(),
       stopRuntimeConfig: () => runtimeConfig?.stop() ?? Promise.resolve(),

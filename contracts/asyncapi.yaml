@@ -14,6 +14,12 @@ info:
       trading cancels the offers of such a market itself.
     - A message of another type, or one without these attributes, is logged, acknowledged and skipped. Unknown fields
       are ignored.
+    - One durable pull consumer named `market-maker` on each of the streams `MARKETS` and `TRADING`, filtered to the
+      subjects below. Deliver policy `new` when it is created; an existing one goes on where it stopped, and an event
+      written more than 60 s before the process started is acknowledged without a call.
+    - Explicit acks after the quote run, one message per pull, ack wait 30 s extended while a run lasts, max ack pending
+      10, max deliver unlimited. A failed run, or a market trading cannot price yet, is delivered again after 5 s; the
+      fifth delivery is logged as an error and acknowledged. There is no inbox: a repeated event costs one read.
 defaultContentType: application/json
 servers:
   nats:

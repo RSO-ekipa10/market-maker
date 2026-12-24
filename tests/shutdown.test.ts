@@ -15,6 +15,7 @@ function arrange(options: Partial<Omit<ShutdownOptions, "logger" | "exit">> = {}
   };
   const steps: ShutdownSteps = {
     drain: () => void order.push("drain"),
+    stopConsumers: noting("stopConsumers"),
     stopRecheck: noting("stopRecheck"),
     stopRuntimeConfig: noting("stopRuntimeConfig"),
     closeServer: noting("closeServer"),
@@ -44,7 +45,7 @@ describe("createShutdown", () => {
 
     await vi.advanceTimersByTimeAsync(1);
     await finished;
-    expect(order).toEqual(["drain", "stopRecheck", "stopRuntimeConfig", "closeServer"]);
+    expect(order).toEqual(["drain", "stopConsumers", "stopRecheck", "stopRuntimeConfig", "closeServer"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(0);
   });
 
@@ -62,7 +63,7 @@ describe("createShutdown", () => {
 
     await Promise.all([shutdown("SIGTERM"), shutdown("SIGINT")]);
 
-    expect(order).toEqual(["drain", "stopRecheck", "stopRuntimeConfig", "closeServer"]);
+    expect(order).toEqual(["drain", "stopConsumers", "stopRecheck", "stopRuntimeConfig", "closeServer"]);
     expect(exit).toHaveBeenCalledTimes(1);
   });
 
@@ -75,12 +76,21 @@ describe("createShutdown", () => {
     expect(logger.messages("error")).toEqual(["Shutdown failed"]);
   });
 
+  it("exits 1 without going on when stopping the consumers fails", async () => {
+    const { shutdown, order, exit } = arrange({}, { stopConsumers: () => Promise.reject(new Error("no connection")) });
+
+    await shutdown("SIGTERM");
+
+    expect(order).toEqual(["drain"]);
+    expect(exit).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
   it("exits 1 without closing the server when stopping the periodic check fails", async () => {
     const { shutdown, order, exit } = arrange({}, { stopRecheck: () => Promise.reject(new Error("run stuck")) });
 
     await shutdown("SIGTERM");
 
-    expect(order).toEqual(["drain"]);
+    expect(order).toEqual(["drain", "stopConsumers"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 
@@ -89,7 +99,7 @@ describe("createShutdown", () => {
 
     await shutdown("SIGTERM");
 
-    expect(order).toEqual(["drain", "stopRecheck"]);
+    expect(order).toEqual(["drain", "stopConsumers", "stopRecheck"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(1);
   });
 

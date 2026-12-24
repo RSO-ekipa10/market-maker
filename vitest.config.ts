@@ -13,8 +13,9 @@ export default defineConfig({
       reportsDirectory: "coverage",
       reporter: ["text", "lcov", "json-summary"],
       include: ["src/**/*.ts"],
-      // Wiring only (main.ts) and types only (ports.ts, use-cases.ts): nothing to cover.
-      exclude: ["src/main.ts", "src/usecases/ports.ts", "src/usecases/use-cases.ts"],
+      // Wiring only (main.ts), types only (ports.ts, use-cases.ts) and the consumer loop, which needs a NATS server; the
+      // rules it applies to a message are in message-handlers.ts and are covered.
+      exclude: ["src/main.ts", "src/usecases/ports.ts", "src/usecases/use-cases.ts", "src/adapters/nats/jetstream-consumer.ts"],
       thresholds: { statements: 80, functions: 80, lines: 80 },
     },
   },

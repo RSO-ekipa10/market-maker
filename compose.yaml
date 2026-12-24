@@ -1,0 +1,30 @@
+# The bot with a NATS server of its own, in local mode: trading is replaced by an in-memory client with one open demo
+# market. The streams MARKETS and TRADING exist only once markets and trading publish to this server; until then the bot
+# logs that they are missing, and readiness answers 200 with broker "disconnected".
+#   docker compose up --build
+#   curl http://localhost:8090/health/ready
+# Port 8090, because trading's own compose file publishes its API on 8080.
+name: chance-market-maker
+
+services:
+  nats:
+    image: nats:2.15.2-alpine
+    command: ["--jetstream", "--store_dir", "/data"]
+    ports:
+      - "127.0.0.1:4222:4222"
+    volumes:
+      - nats-data:/data
+
+  market-maker:
+    build: .
+    depends_on:
+      - nats
+    environment:
+      APP_ENV: local
+      NATS_URL: nats://nats:4222
+      RECHECK_INTERVAL_MS: "5000"
+    ports:
+      - "127.0.0.1:8090:8080"
+
+volumes:
+  nats-data:
