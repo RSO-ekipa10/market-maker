@@ -301,8 +301,11 @@ see [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). The image hold
 dependencies and runs as a non-root user on a read-only file system.
 
 The chart (`helm`) creates a Deployment (one Pod, `Recreate`), a Service, the environment ConfigMap, the runtime
-ConfigMap and a `helm test` smoke test. The Service exists only so the smoke test can reach `GET /health/ready` by
-name; nothing else routes to the bot. The runtime ConfigMap is mounted as a directory, and a change to it does not
+ConfigMap, a `helm test` smoke test and, when `networkPolicy.enabled` is set (the prod values set it), a NetworkPolicy.
+The Service exists only so the smoke test can reach `GET /health/ready` by name; nothing else routes to the bot. The
+NetworkPolicy admits that smoke test Pod to the HTTP port and lets the bot reach only trading's internal port, NATS, the
+identity provider and DNS; it picks them by the Pod labels in `networkPolicy.egress` and needs a network policy engine in
+the cluster. The runtime ConfigMap is mounted as a directory, and a change to it does not
 restart the Pod. The optional Secret `market-maker-env` (`MARKET_MAKER_CLIENT_SECRET`) is created by the pipeline from
 the organization secret `MARKET_MAKER_ENV` and is never part of the chart; the pipeline also passes the image tag and
 digest.

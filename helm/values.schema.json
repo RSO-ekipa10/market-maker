@@ -3,8 +3,26 @@
   "title": "market-maker chart values",
   "type": "object",
   "additionalProperties": false,
-  "required": ["replicaCount", "image", "service", "env", "runtime", "trading", "existingSecret", "resources", "probes", "smokeTest"],
+  "required": ["replicaCount", "image", "service", "env", "runtime", "trading", "existingSecret", "resources", "probes", "networkPolicy", "smokeTest"],
   "definitions": {
+    "labels": {
+      "type": "object",
+      "description": "matchLabels of a NetworkPolicy peer. Never empty, which would select every Pod or namespace.",
+      "minProperties": 1,
+      "additionalProperties": { "type": "string" }
+    },
+    "destination": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["podLabels"],
+      "properties": { "podLabels": { "$ref": "#/definitions/labels" } }
+    },
+    "destinationWithPort": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["podLabels", "port"],
+      "properties": { "podLabels": { "$ref": "#/definitions/labels" }, "port": { "type": "integer", "minimum": 1, "maximum": 65535 } }
+    },
     "probe": {
       "type": "object",
       "additionalProperties": false,
@@ -90,6 +108,25 @@
       },
       "required": ["startup", "readiness", "liveness"],
       "additionalProperties": false
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "egress"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "egress": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["trading", "nats", "keycloak", "dnsNamespaceLabels"],
+          "properties": {
+            "trading": { "$ref": "#/definitions/destination" },
+            "nats": { "$ref": "#/definitions/destinationWithPort" },
+            "keycloak": { "$ref": "#/definitions/destinationWithPort" },
+            "dnsNamespaceLabels": { "$ref": "#/definitions/labels" }
+          }
+        }
+      }
     },
     "smokeTest": { "type": "object", "properties": { "image": { "type": "string", "minLength": 1 } }, "required": ["image"], "additionalProperties": false }
   }
