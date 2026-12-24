@@ -251,7 +251,8 @@ const CONSUMED_MESSAGES = [
 ];
 
 describe("contracts/asyncapi.yaml", () => {
-  const exampleOf = (name: string) => consumedEvents["components"].messages[name].examples[0].payload as Record<string, any>;
+  const examplesOf = (name: string) => (consumedEvents["components"].messages[name].examples as Array<{ payload: Record<string, any> }>).map((example) => example.payload);
+  const exampleOf = (name: string) => examplesOf(name)[0] as Record<string, any>;
 
   it("lists the types the code reads, one message each", () => {
     expect(Object.keys(consumedEvents["channels"]).sort()).toEqual(CONSUMED_MESSAGES.map((message) => message.channel).sort());
@@ -264,20 +265,20 @@ describe("contracts/asyncapi.yaml", () => {
       expect(consumedEvents["channels"][channel].address).toBe(publisher["channels"][publisherChannel].address.replace("{event}", name));
     });
 
-    it("has an example the publisher's schema and the bot's accept, and the code reads", () => {
-      const example = exampleOf(name);
-
-      expect(schemaErrorsIn(publisher, `${name}Event`, example)).toEqual([]);
-      expect(schemaErrorsIn(consumedEvents, "ConsumedEvent", example)).toEqual([]);
-      expect(readMarketNotice(example)).toMatchObject({
-        eventType: example["type"],
-        eventId: example["id"],
-        tenantId: example["tenantid"],
-        marketId: example["data"].marketId,
-        correlationId: example["correlationid"],
-        time: new Date(example["time"] as string),
-        tradeSequence: example["data"].tradeSequence ?? null,
-      });
+    it("has examples the publisher's schema and the bot's accept, and the code reads", () => {
+      for (const example of examplesOf(name)) {
+        expect(schemaErrorsIn(publisher, `${name}Event`, example)).toEqual([]);
+        expect(schemaErrorsIn(consumedEvents, "ConsumedEvent", example)).toEqual([]);
+        expect(readMarketNotice(example)).toMatchObject({
+          eventType: example["type"],
+          eventId: example["id"],
+          tenantId: example["tenantid"],
+          marketId: example["data"].marketId,
+          correlationId: example["correlationid"],
+          time: new Date(example["time"] as string),
+          tradeSequence: example["data"].tradeSequence ?? null,
+        });
+      }
     });
 
     it("is skipped without any attribute the bot requires, and the publisher sends each of them", () => {
