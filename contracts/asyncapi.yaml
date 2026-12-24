@@ -10,6 +10,8 @@ info:
     - An event only says that something happened to a market (ADR-041). The bot uses the attributes `type`, `id`, `time`,
       `tenantid`, `correlationid` and the market from `subject` (`market/<marketId>`). No field of `data` decides
       anything: a quote run reads the market's book from trading. TradeExecuted's `data.tradeSequence` is logged.
+      A sale of shares to the bot is a TradeExecuted as well, with `data.kind: sale` in the publisher's schema, and is
+      read like a buy.
     - MarketOpened and TradeExecuted start a quote run. MarketClosed and MarketResolved, with any outcome, need none:
       trading cancels the offers of such a market itself.
     - A message of another type, or one without these attributes, is logged, acknowledged and skipped. Unknown fields
@@ -57,7 +59,7 @@ channels:
         $ref: '#/components/messages/MarketResolved'
   tradeExecuted:
     address: chance.trading.TradeExecuted.{tenantId}
-    description: A trader bought from the bot's offers; the bot prices the market again. Stream `TRADING`.
+    description: A trader bought from the bot's offers, or sold shares back through them; the bot prices the market again. Stream `TRADING`.
     parameters:
       tenantId:
         description: The tenant id (a UUID).
@@ -194,6 +196,31 @@ components:
               yesPriceMicro: 610000
               tradeSequence: 1
               executedAt: '2026-12-02T10:00:00.000Z'
+        - name: sale
+          payload:
+            specversion: '1.0'
+            id: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0e05
+            source: /chance/trading
+            type: si.chance.trading.TradeExecuted.v1
+            subject: market/0192a4c0-5b10-7c2e-9d41-3f6e8a1b0a01
+            time: '2026-12-02T10:05:00.000Z'
+            datacontenttype: application/json
+            tenantid: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0c0a
+            correlationid: req-5
+            causationid: req-5
+            data:
+              tradeId: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0d02
+              marketId: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0a01
+              userId: user-1
+              side: 'NO'
+              sharesMicro: 4000000
+              costMicro: 1560000
+              averagePriceMicro: 390000
+              lastPriceMicro: 390000
+              yesPriceMicro: 610000
+              tradeSequence: 2
+              kind: sale
+              executedAt: '2026-12-02T10:05:00.000Z'
 
   schemas:
     ConsumedEvent:
