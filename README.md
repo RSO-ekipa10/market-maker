@@ -242,6 +242,7 @@ logs that they are missing and tries again.
 npm run lint         # ESLint, including the layer rules below
 npm run typecheck
 npm test             # npm test -- --coverage for the report (80 % gate on lines, functions and statements)
+npm run test:integration   # the consumers against a real NATS server; needs a running Docker daemon
 ```
 
 - **Pricing** has property tests over random books and random trading sessions: the price starts at the starting price
@@ -253,6 +254,11 @@ npm test             # npm test -- --coverage for the report (80 % gate on lines
 - **The runtime file** is parsed with every kind of mistake (wrong, empty, unknown and repeated keys, a key the
   environment sets), and the watcher runs against real files: a change, no change, a mistyped kill switch, an emptied
   one, a file that disappears and comes back.
+- **The integration test** runs the two consumers against a NATS 2.15 server with JetStream, started through
+  Testcontainers: how the durable consumers are created and updated, that a deleted consumer or stream is set up again,
+  a lost connection, and when a message is acknowledged, kept in progress, delivered again or given up. The coverage
+  gate leaves the consumer loop out, so this test is its only check. It runs on every pull request and push to `main`
+  in a workflow of its own, [`integration.yml`](.github/workflows/integration.yml).
 - **The events** are tested without a server: reading the envelope, what each event leads to and when a message is
   acknowledged, delivered again or given up.
 - **The use cases** run against an in-memory trading client that follows trading's internal API: stale sequences,
