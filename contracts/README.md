@@ -25,7 +25,7 @@ contract test is what the copy is for.
 |---|---|---|
 | `external/markets-asyncapi.yaml` | markets `contracts/asyncapi.yaml` | `07753f97026950180d1d550356678ab8c8070851bebe0cf7fb42706ac8473a72` |
 | `external/trading-asyncapi.yaml` | trading `contracts/asyncapi.yaml` | `7ec28920953746b3042ad50fd20368a22c6cebd05698c499aff267e7f2f2f650` |
-| `external/trading-internal.openapi.yaml` | trading `contracts/internal.openapi.yaml` | `2273cf60d275449cd8ddd5ddb9a669e3f222eada827bfbecdcff496cb287d8bb` |
+| `external/trading-internal.openapi.yaml` | trading `contracts/internal.openapi.yaml` | `da8a089ca430577ca6ad469e6e3166e64340343661e11c43286b041de0fcee36` |
 
 ## What the contract tests check
 
