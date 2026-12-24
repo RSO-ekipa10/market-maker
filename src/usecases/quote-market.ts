@@ -23,7 +23,7 @@ interface Run {
 }
 
 /**
- * One quote run of one market (EP-1, ADR-041). The bot keeps no copy of the book: a run reads it, computes the offers
+ * One quote run of one market (ADR-041). The bot keeps no copy of the book: a run reads it, computes the offers
  * (pricing.ts, ADR-057) and replaces the resting ones in one PUT priced on the book's trade sequence. A list equal to
  * the resting one is not sent, so a duplicate, late or reordered notice costs one read.
  *
@@ -42,7 +42,17 @@ export class QuoteMarket implements QuoteMarketUseCase {
   ) {}
 
   execute(input: QuoteMarketInput): Promise<QuoteOutcome> {
-    return this.serializer.run(input.marketId, () => this.run(input));
+    return this.serializer.run(input.marketId, () => this.observed(input));
+  }
+
+  /** Inside the serialized unit, so that callers who share a run are counted once. */
+  private async observed(input: QuoteMarketInput): Promise<QuoteOutcome> {
+    const outcome = await this.run(input).catch((error: unknown) => {
+      this.deps.observer?.runEnded({ kind: "error" });
+      throw error;
+    });
+    this.deps.observer?.runEnded(outcome);
+    return outcome;
   }
 
   private async run(input: QuoteMarketInput): Promise<QuoteOutcome> {

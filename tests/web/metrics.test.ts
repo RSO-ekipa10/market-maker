@@ -47,8 +47,9 @@ describe("the metrics of the probes' application", () => {
 describe("the metrics in src/main.ts", () => {
   const main = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8").replace(/\s+/g, " ");
 
-  it("name no tenant and reach the application", () => {
+  it("name no tenant, reach the application and count the quote runs on the same registry", () => {
     expect(main).toContain("createMetrics({ tenantOf: () => null });");
+    expect(main).toContain("observer: createQuoteMetrics(metrics.registry)");
     expect(main).toContain("buildHealthApp({ logger: log, metrics, ");
   });
 

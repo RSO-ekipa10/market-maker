@@ -135,11 +135,19 @@ platform (prom-client 15).
 |---|---|---|
 | `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
 | `http_request_duration_seconds` | histogram, prom-client's default buckets | `method`, `route`, `status_code` |
+| `market_maker_quote_runs_total` | counter | `outcome` |
+| `market_maker_refused_puts_total` | counter | none |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
 
 - The bot's HTTP surface is the three probes, so the request series count the probes (`route` is `/health/ready` and so
   on) and the `404` of any other path (`route` is `unmatched`; a raw URL never becomes a label value).
 - `tenant` is always `none`: the bot verifies no token, and it never takes a tenant from a header or a body.
+- `outcome` is how one quote run of one market ended: `quoted`, `unchanged` (no `PUT` needed), `stopped`, `not_ready`,
+  `not_found`, `disabled` (the kill switch), `contended` (every attempt met a stale sequence), `refused`, or `error`
+  (the run threw: trading unavailable or an answer outside the contract). Callers that share a waiting run count once.
+- `market_maker_refused_puts_total` counts the lists that trading refused (`400`, or `409 insufficient_holdings`). The
+  bot checks them against the same rules first, so it should stay at 0. A list the bot itself held back is a `refused`
+  run, not a refused `PUT`.
 
 ## Pricing
 
@@ -302,7 +310,7 @@ The chart is checked the way the pipeline checks it: `helm lint helm -f helm/val
 |---|---|---|
 | `src/domain` | Units, the book, the offers, the pricing, the reading of an event; no I/O | nothing outside the domain |
 | `src/usecases` | The quote run, the periodic check, the reaction to an event; the ports (interfaces) and the errors they throw | the domain |
-| `src/adapters` | The NATS consumers and message handlers, the trading client with its token provider, the periodic-check scheduler, the clock and delay, the metrics, the runtime-file watcher, an in-memory trading client for local runs and tests | use cases and domain |
+| `src/adapters` | The NATS consumers and message handlers, the trading client with its token provider, the periodic-check scheduler, the clock and delay, the request and quote-run metrics, the runtime-file watcher, an in-memory trading client for local runs and tests | use cases and domain |
 | `src/web` | The health routes | use cases |
 | `src/main.ts` | Composition root: builds and starts the consumers and the periodic check | everything |
 | `src/config.ts`, `src/shutdown.ts`, `src/logger.ts` | Typed configuration, the shutdown sequence (its steps are passed in, so it is tested with fake timers), the structured logger (credentials redacted) | the logger port |
