@@ -8,6 +8,8 @@ import { TradingHttpClient } from "../../src/adapters/trading/trading-http-clien
 import { parseBotBook, parseOpenMarketsPage, problemOf } from "../../src/adapters/trading/trading-bodies.js";
 import { COPY_SOURCES, EXTERNAL_COPIES, copyBytes, copyHash, deref, operationDiffs, operationsOf, outgoing, readmeHashes, readmeText, samplesOfSchema, schemaDiffs, schemaErrorsIn, sha256, sourceOfCopy, tradingInternal } from "../support/contracts.js";
 import { botBookErrors, botMarketPageErrors, offerErrors, replaceRequestErrors } from "../support/contracts.js";
+import { consumedEvents, marketsEvents, tradingEvents } from "../support/contracts.js";
+import { CONSUMED_TYPES, readMarketNotice } from "../../src/domain/consumed.js";
 import type { Doc } from "../support/contracts.js";
 
 // The bot's contract against the copy of trading's file, and the client's code against both. The copies come from
@@ -236,5 +238,57 @@ describe("what the bot sends", () => {
     }
     expect(botBookErrors({})).not.toEqual([]);
     expect(botMarketPageErrors({ items: [] })).not.toEqual([]);
+  });
+});
+
+// ---- What the bot consumes ----
+
+const CONSUMED_MESSAGES = [
+  { name: "MarketOpened", channel: "marketOpened", publisher: marketsEvents, publisherChannel: "marketOpened" },
+  { name: "MarketClosed", channel: "marketClosed", publisher: marketsEvents, publisherChannel: "marketClosed" },
+  { name: "MarketResolved", channel: "marketResolved", publisher: marketsEvents, publisherChannel: "marketResolved" },
+  { name: "TradeExecuted", channel: "tradeExecuted", publisher: tradingEvents, publisherChannel: "tradeExecuted" },
+];
+
+describe("contracts/asyncapi.yaml", () => {
+  const exampleOf = (name: string) => consumedEvents["components"].messages[name].examples[0].payload as Record<string, any>;
+
+  it("lists the types the code reads, one message each", () => {
+    expect(Object.keys(consumedEvents["channels"]).sort()).toEqual(CONSUMED_MESSAGES.map((message) => message.channel).sort());
+    expect([...consumedEvents["components"].schemas.ConsumedEvent.properties.type.enum].sort()).toEqual([...CONSUMED_TYPES].sort());
+    expect(CONSUMED_MESSAGES.map(({ name }) => exampleOf(name)["type"]).sort()).toEqual([...CONSUMED_TYPES].sort());
+  });
+
+  describe.each(CONSUMED_MESSAGES)("$name", ({ name, channel, publisher, publisherChannel }) => {
+    it("is read on the subject the publisher writes to", () => {
+      expect(consumedEvents["channels"][channel].address).toBe(publisher["channels"][publisherChannel].address.replace("{event}", name));
+    });
+
+    it("has an example the publisher's schema and the bot's accept, and the code reads", () => {
+      const example = exampleOf(name);
+
+      expect(schemaErrorsIn(publisher, `${name}Event`, example)).toEqual([]);
+      expect(schemaErrorsIn(consumedEvents, "ConsumedEvent", example)).toEqual([]);
+      expect(readMarketNotice(example)).toMatchObject({
+        eventType: example["type"],
+        eventId: example["id"],
+        tenantId: example["tenantid"],
+        marketId: example["data"].marketId,
+        correlationId: example["correlationid"],
+        time: new Date(example["time"] as string),
+        tradeSequence: example["data"].tradeSequence ?? null,
+      });
+    });
+
+    it("is skipped without any attribute the bot requires, and the publisher sends each of them", () => {
+      const required = consumedEvents["components"].schemas.ConsumedEvent.required as string[];
+      const sent = publisher["components"].schemas.CloudEventEnvelope.required as string[];
+
+      expect(sent).toEqual(expect.arrayContaining(required));
+      for (const attribute of required) {
+        const { [attribute]: _left, ...rest } = exampleOf(name);
+        expect(readMarketNotice(rest), attribute).toMatchObject({ kind: "ignored" });
+      }
+    });
   });
 });

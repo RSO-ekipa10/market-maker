@@ -1,0 +1,622 @@
+asyncapi: 3.0.0
+info:
+  title: Chance markets event contract
+  version: 0.1.0
+  description: |
+    The events the markets service publishes to NATS JetStream, and the three events of the tenants service it consumes.
+
+    Format
+    - Every event is a CloudEvents 1.0 document in structured JSON mode. The message body is the whole CloudEvent.
+    - The NATS header `Nats-Msg-Id` carries the event `id`.
+
+    Stream and subjects
+    - Stream `MARKETS` holds the subjects `chance.markets.>`. It uses file storage and limits retention. Messages
+      are kept 30 days by default (STREAM_MAX_AGE_DAYS) and the duplicate window is 2 minutes.
+    - A message is published on `chance.markets.<Event>.<tenantId>`. Its CloudEvents subject is `market/<marketId>`.
+
+    Delivery
+    - Delivery is at least once. The events of one market stay in order: the outbox relay publishes them in the order
+      they were written and the stream keeps that order.
+    - MarketOpened, MarketClosed and MarketResolved have the market's `version`. A consumer should apply one only
+      if its version is newer than the copy it holds, and should deduplicate on the event `id`.
+    - ShareLinkCreated and ShareLinkRevoked do not change the market and have no version. A consumer that keeps a copy of
+      the markets acknowledges them and does nothing.
+    - Events contain ids and never the names or e-mail addresses of people. The token of a share link is a secret
+      and is in no event.
+
+    Consumed events
+    - TenantCreated, TenantSuspended and TenantReactivated, from the tenants service (stream `TENANTS`), are read
+      through the durable pull consumer `markets`. TenantCreated creates the tenant's schema in this service and tells
+      the organization's name. The other two set the tenant's status; a suspended tenant cannot create, open, close or
+      resolve markets or make share links (403 `tenant_suspended`) while reads keep working.
+defaultContentType: application/json
+servers:
+  nats:
+    host: nats:4222
+    protocol: nats
+    description: NATS server with JetStream, addressed by its Kubernetes service name (localhost:4222 for a local run)
+
+channels:
+  marketOpened:
+    address: chance.markets.MarketOpened.{tenantId}
+    description: A market was funded by its creator and is now open for trading
+    parameters:
+      tenantId:
+        description: UUID of the tenant
+    messages:
+      MarketOpened:
+        $ref: "#/components/messages/MarketOpened"
+  marketClosed:
+    address: chance.markets.MarketClosed.{tenantId}
+    description: A market was closed and trading on it has stopped
+    parameters:
+      tenantId:
+        description: UUID of the tenant
+    messages:
+      MarketClosed:
+        $ref: "#/components/messages/MarketClosed"
+  marketResolved:
+    address: chance.markets.MarketResolved.{tenantId}
+    description: A closed market was resolved to an outcome, YES, NO or INVALID
+    parameters:
+      tenantId:
+        description: UUID of the tenant
+    messages:
+      MarketResolved:
+        $ref: "#/components/messages/MarketResolved"
+  shareLinkCreated:
+    address: chance.markets.ShareLinkCreated.{tenantId}
+    description: A member made a share link of a market
+    parameters:
+      tenantId:
+        description: UUID of the tenant
+    messages:
+      ShareLinkCreated:
+        $ref: "#/components/messages/ShareLinkCreated"
+  shareLinkRevoked:
+    address: chance.markets.ShareLinkRevoked.{tenantId}
+    description: A share link was revoked and opens nothing from now on. A link that expires publishes no event.
+    parameters:
+      tenantId:
+        description: UUID of the tenant
+    messages:
+      ShareLinkRevoked:
+        $ref: "#/components/messages/ShareLinkRevoked"
+  tenantCreated:
+    address: chance.tenants.TenantCreated.{tenantId}
+    description: |
+      Published by the tenants service on its stream `TENANTS`; the tenants contract is the source of truth. This
+      service reads it with the durable pull consumer `markets`: filters `chance.tenants.TenantCreated.*`,
+      `chance.tenants.TenantSuspended.*` and `chance.tenants.TenantReactivated.*`, explicit ack, deliver all, ack
+      wait 30 s.
+    parameters:
+      tenantId:
+        description: UUID of the tenant
+    messages:
+      TenantCreated:
+        $ref: "#/components/messages/TenantCreated"
+  tenantSuspended:
+    address: chance.tenants.TenantSuspended.{tenantId}
+    description: The platform admin froze the tenant. Read by the same consumer as TenantCreated.
+    parameters:
+      tenantId:
+        description: UUID of the tenant
+    messages:
+      TenantSuspended:
+        $ref: "#/components/messages/TenantSuspended"
+  tenantReactivated:
+    address: chance.tenants.TenantReactivated.{tenantId}
+    description: The tenant works again. Read by the same consumer as TenantCreated.
+    parameters:
+      tenantId:
+        description: UUID of the tenant
+    messages:
+      TenantReactivated:
+        $ref: "#/components/messages/TenantReactivated"
+
+operations:
+  publishMarketOpened:
+    action: send
+    channel:
+      $ref: "#/channels/marketOpened"
+    summary: Stored in the same transaction that opens the market, after trading has funded it
+  publishMarketClosed:
+    action: send
+    channel:
+      $ref: "#/channels/marketClosed"
+    summary: Stored in the same transaction that closes the market
+  publishMarketResolved:
+    action: send
+    channel:
+      $ref: "#/channels/marketResolved"
+    summary: Stored in the same transaction that resolves the market
+  publishShareLinkCreated:
+    action: send
+    channel:
+      $ref: "#/channels/shareLinkCreated"
+    summary: Stored in the same transaction as the link
+  publishShareLinkRevoked:
+    action: send
+    channel:
+      $ref: "#/channels/shareLinkRevoked"
+    summary: Stored in the same transaction that revokes the link, so once per link
+  receiveTenantCreated:
+    action: receive
+    channel:
+      $ref: "#/channels/tenantCreated"
+    summary: Set up the tenant's schema and register the tenant
+    description: |
+      A single transaction records the event id in the inbox, creates the schema if it is missing, applies all tenant
+      migrations and registers the tenant with its name. A repeated event changes nothing, except that it names a tenant
+      that has no name yet. The message is acknowledged after the commit. A transient failure is negatively acknowledged
+      with a delay. A malformed event or an unknown type is logged and acknowledged, so that it cannot block the consumer.
+  receiveTenantSuspended:
+    action: receive
+    channel:
+      $ref: "#/channels/tenantSuspended"
+    summary: Freeze the tenant
+    description: |
+      A single transaction records the event id in the inbox, registers the tenant (schema included) if TenantCreated
+      has not been handled yet, and sets the status `suspended` when `statusVersion` is above the one stored.
+      An older or repeated event changes nothing and is acknowledged. A malformed event, such as one without a
+      `statusVersion`, is logged and acknowledged.
+  receiveTenantReactivated:
+    action: receive
+    channel:
+      $ref: "#/channels/tenantReactivated"
+    summary: Let the tenant change markets again
+    description: Handled like TenantSuspended, with the status `active`.
+
+components:
+  messages:
+    MarketOpened:
+      name: MarketOpened
+      title: A market was opened
+      contentType: application/json
+      headers:
+        $ref: "#/components/schemas/NatsHeaders"
+      payload:
+        $ref: "#/components/schemas/MarketOpenedEvent"
+    MarketClosed:
+      name: MarketClosed
+      title: A market was closed
+      contentType: application/json
+      headers:
+        $ref: "#/components/schemas/NatsHeaders"
+      payload:
+        $ref: "#/components/schemas/MarketClosedEvent"
+    MarketResolved:
+      name: MarketResolved
+      title: A market was resolved
+      contentType: application/json
+      headers:
+        $ref: "#/components/schemas/NatsHeaders"
+      payload:
+        $ref: "#/components/schemas/MarketResolvedEvent"
+    ShareLinkCreated:
+      name: ShareLinkCreated
+      title: A share link was made
+      contentType: application/json
+      headers:
+        $ref: "#/components/schemas/NatsHeaders"
+      payload:
+        $ref: "#/components/schemas/ShareLinkCreatedEvent"
+    ShareLinkRevoked:
+      name: ShareLinkRevoked
+      title: A share link was revoked
+      contentType: application/json
+      headers:
+        $ref: "#/components/schemas/NatsHeaders"
+      payload:
+        $ref: "#/components/schemas/ShareLinkRevokedEvent"
+    TenantCreated:
+      name: TenantCreated
+      title: A tenant was created (consumed)
+      contentType: application/json
+      headers:
+        $ref: "#/components/schemas/NatsHeaders"
+      payload:
+        $ref: "#/components/schemas/TenantCreatedEvent"
+    TenantSuspended:
+      name: TenantSuspended
+      title: A tenant was suspended (consumed)
+      contentType: application/json
+      headers:
+        $ref: "#/components/schemas/NatsHeaders"
+      payload:
+        $ref: "#/components/schemas/TenantSuspendedEvent"
+    TenantReactivated:
+      name: TenantReactivated
+      title: A tenant was reactivated (consumed)
+      contentType: application/json
+      headers:
+        $ref: "#/components/schemas/NatsHeaders"
+      payload:
+        $ref: "#/components/schemas/TenantReactivatedEvent"
+
+  schemas:
+    NatsHeaders:
+      type: object
+      required:
+        - Nats-Msg-Id
+      properties:
+        Nats-Msg-Id:
+          type: string
+          format: uuid
+          description: Same value as the CloudEvent id. JetStream drops a repeated id within the duplicate window.
+    Outcome:
+      type: string
+      enum:
+        - "YES"
+        - "NO"
+        - INVALID
+      description: |
+        The answer to the market's question. With YES or NO each winning share pays one credit. INVALID means the
+        question cannot be answered: no side wins and trading refunds the stakes.
+    CloudEventEnvelope:
+      type: object
+      description: The CloudEvents 1.0 attributes that every event of this service has
+      required:
+        - specversion
+        - id
+        - source
+        - type
+        - subject
+        - time
+        - datacontenttype
+        - tenantid
+        - correlationid
+        - causationid
+        - data
+      properties:
+        specversion:
+          type: string
+          const: "1.0"
+        id:
+          type: string
+          format: uuid
+          description: A UUIDv7, used to deduplicate
+        source:
+          type: string
+          const: /chance/markets
+        type:
+          type: string
+          pattern: '^si\.chance\.markets\.[A-Za-z]+\.v[0-9]+$'
+        subject:
+          type: string
+          pattern: "^market/"
+          description: "`market/<marketId>`"
+        time:
+          type: string
+          format: date-time
+        datacontenttype:
+          type: string
+          const: application/json
+        tenantid:
+          type: string
+          format: uuid
+          description: The tenant the event belongs to (extension attribute)
+        correlationid:
+          type: string
+          minLength: 1
+          description: Groups the events of one business operation (extension attribute)
+        causationid:
+          type: string
+          minLength: 1
+          description: Id of the request that caused the event (extension attribute)
+        data:
+          type: object
+    MarketOpenedData:
+      type: object
+      additionalProperties: false
+      required:
+        - marketId
+        - question
+        - closeTime
+        - startingPrice
+        - fundingAmount
+        - creatorId
+        - version
+        - openedAt
+      properties:
+        marketId:
+          type: string
+          format: uuid
+        question:
+          type: string
+          minLength: 10
+          maxLength: 200
+        closeTime:
+          type: string
+          format: date-time
+        startingPrice:
+          type: number
+          minimum: 0.01
+          maximum: 0.99
+          description: Price of YES at the start, with two decimals. NO starts at 1 minus this price.
+        fundingAmount:
+          type: integer
+          minimum: 1
+          description: Credits the creator paid
+        creatorId:
+          type: string
+          description: Subject of the tenant admin who created and funded the market
+        version:
+          type: integer
+          minimum: 1
+        openedAt:
+          type: string
+          format: date-time
+    MarketClosedData:
+      type: object
+      additionalProperties: false
+      required:
+        - marketId
+        - version
+        - closedAt
+        - closedBy
+      properties:
+        marketId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          minimum: 1
+        closedAt:
+          type: string
+          format: date-time
+        closedBy:
+          type: string
+          description: |
+            Subject of the tenant admin who closed the market, or `system:auto-close` when the service closed it
+            because its close time had passed
+          examples:
+            - 8f14e45f-ceea-467f-a0e6-7c3b2a1d9e42
+            - system:auto-close
+    MarketResolvedData:
+      type: object
+      additionalProperties: false
+      required:
+        - marketId
+        - outcome
+        - version
+        - resolvedAt
+        - resolvedBy
+        - creatorId
+      properties:
+        marketId:
+          type: string
+          format: uuid
+        outcome:
+          $ref: "#/components/schemas/Outcome"
+        version:
+          type: integer
+          minimum: 1
+        resolvedAt:
+          type: string
+          format: date-time
+        resolvedBy:
+          type: string
+          description: Subject of the tenant admin who resolved the market
+        creatorId:
+          type: string
+    ShareLinkCreatedData:
+      type: object
+      additionalProperties: false
+      required:
+        - marketId
+        - shareLinkId
+        - actorId
+        - linkType
+        - expiresAt
+      properties:
+        marketId:
+          type: string
+          format: uuid
+        shareLinkId:
+          type: string
+          format: uuid
+          description: Id of the link, which opens nothing. The token is in no event.
+        actorId:
+          type: string
+          description: Subject of the user who made the link
+        linkType:
+          type: string
+          description: "`members`: for the members of the organization. `profiles`: for listed e-mail addresses, which are not in the event. `everyone`: for everybody who has it."
+          enum:
+            - members
+            - profiles
+            - everyone
+        expiresAt:
+          type: [string, "null"]
+          format: date-time
+          description: Null for a link that does not expire
+    ShareLinkRevokedData:
+      type: object
+      additionalProperties: false
+      required:
+        - marketId
+        - shareLinkId
+        - actorId
+        - revokedAt
+      properties:
+        marketId:
+          type: string
+          format: uuid
+        shareLinkId:
+          type: string
+          format: uuid
+        actorId:
+          type: string
+          description: Subject of the user who revoked the link, its maker or a tenant admin
+        revokedAt:
+          type: string
+          format: date-time
+    MarketOpenedEvent:
+      allOf:
+        - $ref: "#/components/schemas/CloudEventEnvelope"
+        - type: object
+          properties:
+            type:
+              const: si.chance.markets.MarketOpened.v1
+            data:
+              $ref: "#/components/schemas/MarketOpenedData"
+    MarketClosedEvent:
+      allOf:
+        - $ref: "#/components/schemas/CloudEventEnvelope"
+        - type: object
+          properties:
+            type:
+              const: si.chance.markets.MarketClosed.v1
+            data:
+              $ref: "#/components/schemas/MarketClosedData"
+    MarketResolvedEvent:
+      allOf:
+        - $ref: "#/components/schemas/CloudEventEnvelope"
+        - type: object
+          properties:
+            type:
+              const: si.chance.markets.MarketResolved.v1
+            data:
+              $ref: "#/components/schemas/MarketResolvedData"
+    ShareLinkCreatedEvent:
+      allOf:
+        - $ref: "#/components/schemas/CloudEventEnvelope"
+        - type: object
+          properties:
+            type:
+              const: si.chance.markets.ShareLinkCreated.v1
+            data:
+              $ref: "#/components/schemas/ShareLinkCreatedData"
+    ShareLinkRevokedEvent:
+      allOf:
+        - $ref: "#/components/schemas/CloudEventEnvelope"
+        - type: object
+          properties:
+            type:
+              const: si.chance.markets.ShareLinkRevoked.v1
+            data:
+              $ref: "#/components/schemas/ShareLinkRevokedData"
+    TenantCreatedEvent:
+      type: object
+      description: |
+        The part of the tenants service's TenantCreated event that this service reads. The full schema is in the
+        tenants contract. Other fields are ignored, so new optional fields do not break this consumer.
+      required:
+        - specversion
+        - id
+        - type
+        - tenantid
+      properties:
+        specversion:
+          type: string
+          const: "1.0"
+        id:
+          type: string
+          format: uuid
+          description: Deduplication key for the inbox
+        type:
+          type: string
+          const: si.chance.tenants.TenantCreated.v1
+        tenantid:
+          type: string
+          format: uuid
+          description: The tenant whose schema is created. Always read from here, never only from the data.
+        correlationid:
+          type: string
+        data:
+          type: object
+          properties:
+            tenantId:
+              type: string
+              format: uuid
+              description: If present it has to equal `tenantid`. Otherwise the event is malformed and skipped.
+            name:
+              type: string
+              description: |
+                Display name of the organization, shown to people who open a share link. A name that is missing, empty or
+                longer than 200 characters is not kept; the tenant is set up all the same.
+    TenantSuspendedEvent:
+      type: object
+      description: |
+        The part of the tenants service's TenantSuspended event that this service reads; the full schema is in the
+        tenants contract. Other fields, such as `reason`, are ignored.
+      required:
+        - specversion
+        - id
+        - type
+        - tenantid
+        - data
+      properties:
+        specversion:
+          type: string
+          const: "1.0"
+        id:
+          type: string
+          format: uuid
+          description: Deduplication key for the inbox
+        type:
+          type: string
+          const: si.chance.tenants.TenantSuspended.v1
+        tenantid:
+          type: string
+          format: uuid
+          description: The tenant to freeze. Always read from here, never only from the data.
+        correlationid:
+          type: string
+        data:
+          type: object
+          required:
+            - statusVersion
+          properties:
+            tenantId:
+              type: string
+              format: uuid
+              description: If present it has to equal `tenantid`. Otherwise the event is malformed and skipped.
+            statusVersion:
+              type: integer
+              minimum: 1
+              maximum: 2147483647
+              description: Applied only when above the version stored for the tenant. Without it the event is malformed and skipped.
+    TenantReactivatedEvent:
+      type: object
+      description: |
+        The part of the tenants service's TenantReactivated event that this service reads; the full schema is in the
+        tenants contract.
+      required:
+        - specversion
+        - id
+        - type
+        - tenantid
+        - data
+      properties:
+        specversion:
+          type: string
+          const: "1.0"
+        id:
+          type: string
+          format: uuid
+          description: Deduplication key for the inbox
+        type:
+          type: string
+          const: si.chance.tenants.TenantReactivated.v1
+        tenantid:
+          type: string
+          format: uuid
+          description: The tenant that works again. Always read from here, never only from the data.
+        correlationid:
+          type: string
+        data:
+          type: object
+          required:
+            - statusVersion
+          properties:
+            tenantId:
+              type: string
+              format: uuid
+              description: If present it has to equal `tenantid`. Otherwise the event is malformed and skipped.
+            statusVersion:
+              type: integer
+              minimum: 2
+              maximum: 2147483647
+              description: Applied only when above the version stored for the tenant.

@@ -9,7 +9,7 @@ import type { Logger } from "pino";
 export type BrokerState = "connected" | "disconnected" | "not_configured";
 
 export interface HealthChecks {
-  /** State of the broker connection shown by readiness; `not_configured` while no broker is wired. */
+  /** State of the event consumers shown by readiness; `not_configured` when the bot runs without a broker. */
   brokerState(): BrokerState;
   /** True once SIGTERM arrived: readiness then answers 503 while running work finishes. */
   isDraining(): boolean;

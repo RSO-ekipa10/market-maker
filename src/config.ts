@@ -44,6 +44,8 @@ export interface Config {
   /** The ConfigMap file with the runtime keys; null when the bot has none to watch. */
   runtimeConfigFile: string | null;
   runtimeConfigPollMs: number;
+  /** NATS server the events are consumed from. Null only in local mode. */
+  natsUrl: string | null;
   /** Base URL of trading's internal port, for example http://trading:8081. Null only in local mode. */
   tradingUrl: string | null;
   /** Null only in local mode without TRADING_URL. */
@@ -205,6 +207,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     return value;
   };
 
+  const natsUrl = reader.url("NATS_URL", ["nats:", "tls:"], required("NATS_URL", "the NATS server with the market and trade events"));
   const tradingUrl = reader.url("TRADING_URL", HTTP, required("TRADING_URL", "trading's internal port, for example http://trading:8081"));
   const keycloak = readKeycloak(reader, required("KEYCLOAK_URL", "Keycloak, for the bot's service token"), isLocal && reader.string("TRADING_URL") !== undefined);
   const tradingPolicy: TradingPolicyConfig = {
@@ -228,6 +231,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     logLevel: runtime.logLevel,
     runtimeConfigFile,
     runtimeConfigPollMs,
+    natsUrl,
     tradingUrl,
     keycloak,
     tradingPolicy,

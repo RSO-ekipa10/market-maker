@@ -23,6 +23,8 @@ env:
   KEYCLOAK_REALM: chance
   KEYCLOAK_URL: http://identity:8080
   MARKET_MAKER_CLIENT_ID: market-maker
+  # Where the market and trade events come from. No user name or password here.
+  NATS_URL: nats://nats:4222
   # How often the bot looks at the runtime file, in milliseconds.
   RUNTIME_CONFIG_POLL_MS: "10000"
   # After SIGTERM readiness answers 503 and the Pod keeps working this long before it closes. Nothing routes requests

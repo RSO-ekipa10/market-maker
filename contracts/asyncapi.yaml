@@ -1,0 +1,240 @@
+asyncapi: 3.0.0
+info:
+  title: Chance market-maker events
+  version: 0.1.0
+  description: |
+    The events the market maker reads from NATS JetStream. It publishes none.
+
+    - Every message is a CloudEvents 1.0 envelope in structured JSON mode. The full schemas belong to the publishers
+      (markets and trading, copies in `external/`).
+    - An event only says that something happened to a market (ADR-041). The bot uses the attributes `type`, `id`, `time`,
+      `tenantid`, `correlationid` and the market from `subject` (`market/<marketId>`). No field of `data` decides
+      anything: a quote run reads the market's book from trading. TradeExecuted's `data.tradeSequence` is logged.
+    - MarketOpened and TradeExecuted start a quote run. MarketClosed and MarketResolved, with any outcome, need none:
+      trading cancels the offers of such a market itself.
+    - A message of another type, or one without these attributes, is logged, acknowledged and skipped. Unknown fields
+      are ignored.
+    - One durable pull consumer named `market-maker` on each of the streams `MARKETS` and `TRADING`, filtered to the
+      subjects below. Deliver policy `new` when it is created; an existing one goes on where it stopped, and an event
+      written more than 60 s before the process started is acknowledged without a call.
+    - Explicit acks after the quote run, one message per pull, ack wait 30 s extended while a run lasts, max ack pending
+      10, max deliver unlimited. A failed run, or a market trading cannot price yet, is delivered again after 5 s; the
+      fifth delivery is logged as an error and acknowledged. There is no inbox: a repeated event costs one read.
+defaultContentType: application/json
+servers:
+  nats:
+    host: nats:4222
+    protocol: nats
+    description: NATS server with JetStream, by its Kubernetes service name (localhost:4222 for a local run)
+
+channels:
+  marketOpened:
+    address: chance.markets.MarketOpened.{tenantId}
+    description: A market was funded and is open; the bot places its first offers. Stream `MARKETS`.
+    parameters:
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      MarketOpened:
+        $ref: '#/components/messages/MarketOpened'
+  marketClosed:
+    address: chance.markets.MarketClosed.{tenantId}
+    description: Trading on a market has stopped. Stream `MARKETS`.
+    parameters:
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      MarketClosed:
+        $ref: '#/components/messages/MarketClosed'
+  marketResolved:
+    address: chance.markets.MarketResolved.{tenantId}
+    description: A market has its outcome. Stream `MARKETS`.
+    parameters:
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      MarketResolved:
+        $ref: '#/components/messages/MarketResolved'
+  tradeExecuted:
+    address: chance.trading.TradeExecuted.{tenantId}
+    description: A trader bought from the bot's offers; the bot prices the market again. Stream `TRADING`.
+    parameters:
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      TradeExecuted:
+        $ref: '#/components/messages/TradeExecuted'
+
+operations:
+  receiveMarketOpened:
+    action: receive
+    channel:
+      $ref: '#/channels/marketOpened'
+    summary: Quote the market
+  receiveMarketClosed:
+    action: receive
+    channel:
+      $ref: '#/channels/marketClosed'
+    summary: No call
+  receiveMarketResolved:
+    action: receive
+    channel:
+      $ref: '#/channels/marketResolved'
+    summary: No call
+  receiveTradeExecuted:
+    action: receive
+    channel:
+      $ref: '#/channels/tradeExecuted'
+    summary: Quote the market
+
+components:
+  messages:
+    MarketOpened:
+      name: MarketOpened
+      title: A market was opened
+      payload:
+        $ref: '#/components/schemas/ConsumedEvent'
+      examples:
+        - name: opened
+          payload:
+            specversion: '1.0'
+            id: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0e01
+            source: /chance/markets
+            type: si.chance.markets.MarketOpened.v1
+            subject: market/0192a4c0-5b10-7c2e-9d41-3f6e8a1b0a01
+            time: '2026-12-01T09:00:00.000Z'
+            datacontenttype: application/json
+            tenantid: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0c0a
+            correlationid: req-1
+            causationid: req-1
+            data:
+              marketId: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0a01
+              question: Will the release ship before the holidays?
+              closeTime: '2026-12-20T12:00:00.000Z'
+              startingPrice: 0.6
+              fundingAmount: 5000
+              creatorId: admin-1
+              version: 2
+              openedAt: '2026-12-01T09:00:00.000Z'
+    MarketClosed:
+      name: MarketClosed
+      title: A market was closed
+      payload:
+        $ref: '#/components/schemas/ConsumedEvent'
+      examples:
+        - name: closed
+          payload:
+            specversion: '1.0'
+            id: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0e02
+            source: /chance/markets
+            type: si.chance.markets.MarketClosed.v1
+            subject: market/0192a4c0-5b10-7c2e-9d41-3f6e8a1b0a01
+            time: '2026-12-20T12:00:00.000Z'
+            datacontenttype: application/json
+            tenantid: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0c0a
+            correlationid: req-2
+            causationid: req-2
+            data:
+              marketId: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0a01
+              version: 3
+              closedAt: '2026-12-20T12:00:00.000Z'
+              closedBy: system:auto-close
+    MarketResolved:
+      name: MarketResolved
+      title: A market was resolved
+      payload:
+        $ref: '#/components/schemas/ConsumedEvent'
+      examples:
+        - name: resolved
+          payload:
+            specversion: '1.0'
+            id: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0e03
+            source: /chance/markets
+            type: si.chance.markets.MarketResolved.v1
+            subject: market/0192a4c0-5b10-7c2e-9d41-3f6e8a1b0a01
+            time: '2026-12-21T08:00:00.000Z'
+            datacontenttype: application/json
+            tenantid: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0c0a
+            correlationid: req-3
+            causationid: req-3
+            data:
+              marketId: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0a01
+              outcome: 'YES'
+              version: 4
+              resolvedAt: '2026-12-21T08:00:00.000Z'
+              resolvedBy: admin-1
+              creatorId: admin-1
+    TradeExecuted:
+      name: TradeExecuted
+      title: A trade was executed
+      payload:
+        $ref: '#/components/schemas/ConsumedEvent'
+      examples:
+        - name: buy
+          payload:
+            specversion: '1.0'
+            id: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0e04
+            source: /chance/trading
+            type: si.chance.trading.TradeExecuted.v1
+            subject: market/0192a4c0-5b10-7c2e-9d41-3f6e8a1b0a01
+            time: '2026-12-02T10:00:00.000Z'
+            datacontenttype: application/json
+            tenantid: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0c0a
+            correlationid: req-4
+            causationid: req-4
+            data:
+              tradeId: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0d01
+              marketId: 0192a4c0-5b10-7c2e-9d41-3f6e8a1b0a01
+              userId: user-1
+              side: 'YES'
+              sharesMicro: 10000000
+              costMicro: 6100000
+              averagePriceMicro: 610000
+              lastPriceMicro: 610000
+              yesPriceMicro: 610000
+              tradeSequence: 1
+              executedAt: '2026-12-02T10:00:00.000Z'
+
+  schemas:
+    ConsumedEvent:
+      type: object
+      description: The part of an event the bot reads.
+      required:
+        - specversion
+        - id
+        - type
+        - subject
+        - tenantid
+      properties:
+        specversion:
+          type: string
+          const: '1.0'
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum:
+            - si.chance.markets.MarketOpened.v1
+            - si.chance.markets.MarketClosed.v1
+            - si.chance.markets.MarketResolved.v1
+            - si.chance.trading.TradeExecuted.v1
+        subject:
+          type: string
+          pattern: '^market/'
+          description: '`market/<marketId>`, the id a UUID.'
+        time:
+          type: string
+          format: date-time
+        tenantid:
+          type: string
+          format: uuid
+        correlationid:
+          type: string
+        data:
+          type: object
+          properties:
+            tradeSequence:
+              type: integer
+              minimum: 0
+              description: TradeExecuted only. Logged.

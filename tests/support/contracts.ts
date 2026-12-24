@@ -18,12 +18,18 @@ const textOf = (file: string): string => readFileSync(new URL(file, CONTRACTS), 
 export const outgoing = parse(textOf("outgoing/trading-bot.openapi.yaml")) as Doc;
 /** The copy of trading's internal OpenAPI file. */
 export const tradingInternal = parse(textOf("external/trading-internal.openapi.yaml")) as Doc;
+/** What the bot reads from the two streams, and the copies of the publishers' files. */
+export const consumedEvents = parse(textOf("asyncapi.yaml")) as Doc;
+export const marketsEvents = parse(textOf("external/markets-asyncapi.yaml")) as Doc;
+export const tradingEvents = parse(textOf("external/trading-asyncapi.yaml")) as Doc;
 
-export const EXTERNAL_COPIES = ["trading-internal.openapi.yaml"] as const;
+export const EXTERNAL_COPIES = ["markets-asyncapi.yaml", "trading-asyncapi.yaml", "trading-internal.openapi.yaml"] as const;
 export type CopyName = (typeof EXTERNAL_COPIES)[number];
 
 /** Where a copy comes from, relative to this repository when the sibling repository sits beside it. */
 export const COPY_SOURCES: Record<CopyName, string> = {
+  "markets-asyncapi.yaml": "../markets/contracts/asyncapi.yaml",
+  "trading-asyncapi.yaml": "../trading/contracts/asyncapi.yaml",
   "trading-internal.openapi.yaml": "../trading/contracts/internal.openapi.yaml",
 };
 

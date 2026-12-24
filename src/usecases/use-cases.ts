@@ -1,5 +1,7 @@
-// The use cases the adapters call. The classes live next to this file (quote-market.ts, recheck-open-markets.ts);
-// callers depend on the interfaces only.
+import type { MarketNotice } from "../domain/consumed.js";
+
+// The use cases the adapters call. The classes live next to this file (quote-market.ts, recheck-open-markets.ts,
+// react-to-market-event.ts); callers depend on the interfaces only.
 
 /** What started a quote run; logged with its outcome. */
 export type QuoteTrigger = "recheck" | "trade_executed" | "market_opened";
@@ -81,4 +83,17 @@ export interface RecheckOpenMarketsUseCase {
    * reached (at that market itself when its call never went out) and wraps round to the front of the list.
    */
   execute(input: RecheckInput): Promise<RecheckSummary>;
+}
+
+/** How the reaction to one event ended. */
+export type EventOutcome =
+  | QuoteOutcome
+  /** Written before the process started; no call was made. */
+  | { kind: "before_start" }
+  /** MarketClosed or MarketResolved: there is nothing to quote and no call was made. */
+  | { kind: "market_ended" };
+
+export interface ReactToMarketEventUseCase {
+  /** Quotes the market of an opening or a trade. A failure of trading is thrown, as by the quote run. */
+  execute(notice: MarketNotice): Promise<EventOutcome>;
 }

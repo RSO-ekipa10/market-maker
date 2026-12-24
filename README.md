@@ -1,9 +1,49 @@
 # market-maker
 
 The market-maker bot of **Chance**: a stateless Node.js service (TypeScript, Fastify) without a user interface and
-without a database. So far it has the service skeleton (typed configuration, the health probes, structured logs, a
-graceful shutdown), the pricing of its offers, the client for trading's internal API, the quote run of one market, a
-runtime file that changes some settings while the bot runs, and a periodic check that quotes every open market.
+without a database. It offers YES and NO shares in every open market and prices them again as they are bought.
+
+## What it does
+
+- A market opens, or somebody buys from the bot: it reads the market's book from trading, computes its offers and
+  replaces the resting ones.
+- A market closes or is resolved: nothing to do, trading cancels the offers itself.
+- Every `RECHECK_INTERVAL_MS`, and at start, it goes over all open markets, so a missed event costs a delay and no more.
+
+It also has the health probes, structured logs, a graceful shutdown and a runtime file that changes some settings while
+it runs.
+
+## Events
+
+The bot reads two JetStream streams of other services and publishes nothing. Which events and which of their attributes
+it uses is in [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
+
+| Stream | Events | What the bot does |
+|---|---|---|
+| `MARKETS` (markets) | `MarketOpened` | quotes the market |
+| `MARKETS` (markets) | `MarketClosed`, `MarketResolved` (any outcome) | logs it |
+| `TRADING` (trading) | `TradeExecuted` | quotes the market again |
+
+Each stream has one durable pull consumer named `market-maker`, created or updated on every connect. A new one gets the
+events published from then on; an existing one goes on where it stopped, and events written more than 60 seconds before
+the process started are passed over, because the check at start reads every open book anyway.
+
+- Acknowledgements are explicit and come after the quote run. Messages are pulled and handled one at a time; the ack wait
+  of 30 s is extended while a run lasts. At most 10 are unacknowledged and the broker does not limit deliveries.
+- A run that failed, or a market that trading cannot price yet, is delivered again after 5 s. At the fifth delivery the
+  event is logged as an error and acknowledged; the periodic check quotes the market.
+- A message of another type, or one that is not a usable CloudEvent, is logged and acknowledged.
+- There is no inbox. A repeated or late event costs one read, and a list equal to the resting one is not sent.
+
+A stream that does not exist yet (its publisher creates it) or a NATS server that is down does not stop the bot: it logs
+a warning, tries again every 5 s and quotes through the periodic check meanwhile.
+
+## What it needs
+
+- **trading**, its internal port, for the book and the offers.
+- **Keycloak**, for the service token of the client `market-maker`.
+- **NATS with JetStream**, with the streams `MARKETS` and `TRADING`. The bot creates its consumer
+  `market-maker` on both; the broker has no logins.
 
 ## Configuration
 
@@ -15,7 +55,7 @@ restart; a variable that is set in the environment keeps its value, whatever the
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
-| `APP_ENV` | `production` | no | Name of the environment: lowercase letters, digits and dashes. `local` may leave out the settings for trading and Keycloak; any other name requires them |
+| `APP_ENV` | `production` | no | Name of the environment: lowercase letters, digits and dashes. `local` may leave out the settings for NATS, trading and Keycloak; any other name requires them |
 | `PORT` | `8080` | no | HTTP port of the health probes |
 | `LOG_LEVEL` | `info` | no | **runtime.** `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 | `QUOTING_ENABLED` | `true` | no | **runtime.** The kill switch: `false` stops every call to trading. The offers already resting stay and keep filling; it does not withdraw them |
@@ -24,6 +64,7 @@ restart; a variable that is set in the environment keeps its value, whatever the
 | `RECHECK_INTERVAL_MS` | `30000` | no | **runtime.** The pause between the end of one check of all open markets and the start of the next, 5000 to 600000 |
 | `RUNTIME_CONFIG_FILE` | none | no | Path of the runtime file, lines of `KEY=value` for the runtime keys. Unset, no file is watched. The chart sets it to `/etc/market-maker/runtime/runtime.env` |
 | `RUNTIME_CONFIG_POLL_MS` | `10000` | no | How often the file is read, 1000 to 3600000 |
+| `NATS_URL` | required | no | NATS server, `nats://` or `tls://`, no login. Local mode may leave it out: nothing is consumed then and only the periodic check quotes |
 | `TRADING_URL` | required | no | Base URL of trading's internal port, `http(s)://`, no login; in the cluster `http://trading:8081` (the chart builds it from `trading.host` and `trading.port`). Local mode may leave it out: an in-memory client with one open demo market answers |
 | `KEYCLOAK_URL` | required | no | Keycloak base URL, for the bot's service token (in the cluster `http://identity:8080`). Local mode needs it once `TRADING_URL` is set |
 | `KEYCLOAK_REALM` | required with `KEYCLOAK_URL` | no | Realm name |
@@ -78,7 +119,8 @@ again and undoes a change made in the cluster. A lasting change goes into `helm/
 | `GET /health/ready` | `503` (`application/problem+json`, code `shutting_down`) while the service drains after SIGTERM, otherwise `200 {"status": "up", "broker": "connected" \| "disconnected" \| "not_configured"}` |
 | `GET /health/live` | `200` while the process runs |
 
-The broker state is reported and never turned into a `503`, so a broker restart cannot stall a rollout. Any other path
+`broker` is `connected` while both consumers are consuming, `disconnected` otherwise (also while a stream is missing) and
+`not_configured` without `NATS_URL`. It is reported and never turned into a `503`, so a broker restart cannot stall a rollout. Any other path
 is a `404` problem (`application/problem+json`).
 
 ## Pricing
@@ -138,7 +180,7 @@ open circuit, no token, a `401` or `403`) or on shutdown. The next run then star
 at that market itself when its call never went out, and wraps round to the front of the list, so the markets before the
 failure get their turn too. The position is kept in memory only. With the kill switch off a run makes no call.
 
-## Resilience (REL-04)
+## Resilience
 
 Every call to trading goes through one cockatiel policy: a timeout per attempt (`TRADING_TIMEOUT_MS`), a circuit breaker
 shared by all calls (it opens after `TRADING_CIRCUIT_FAILURES` consecutive failures and lets one call through after
@@ -158,7 +200,8 @@ is above 0. A `refused` count on every run is a defect to look at; a few right a
 On SIGTERM or SIGINT:
 
 1. **Drain.** `GET /health/ready` answers `503` from this moment; the service keeps working for `SHUTDOWN_DELAY_MS`.
-2. **Stop** the periodic check (a run in progress ends after the market it is quoting), then the runtime-file watcher.
+2. **Stop** both consumers (the message in hand is finished and settled), the periodic check (a run in progress ends after
+   the market it is quoting), then the runtime-file watcher.
 3. **Close** the HTTP server and exit with `0`. If stopping and closing take more than 10 seconds after the delay, the
    process exits with `1`.
 
@@ -182,12 +225,16 @@ Node.js 24 is required.
 ```bash
 npm ci
 npm run build
-APP_ENV=local npm start          # an in-memory trading with one open demo market: only the periodic check quotes
+APP_ENV=local npm start          # an in-memory trading with one open demo market, no NATS: only the periodic check quotes
 curl http://localhost:8080/health/ready
 ```
 
 In local mode the demo market (5000 credits at 0.60, closing in 30 days) is quoted on start and every
 `RECHECK_INTERVAL_MS`; the log shows each quote with its offers. Set `RECHECK_INTERVAL_MS=5000` to see it quickly.
+
+With NATS: `docker compose up --build` starts a NATS server with JetStream and the bot in local mode, published on port
+8090. The streams `MARKETS` and `TRADING` appear once markets and trading have published to that server; until then the bot
+logs that they are missing and tries again.
 
 ## Tests
 
@@ -206,6 +253,8 @@ npm test             # npm test -- --coverage for the report (80 % gate on lines
 - **The runtime file** is parsed with every kind of mistake (wrong, empty, unknown and repeated keys, a key the
   environment sets), and the watcher runs against real files: a change, no change, a mistyped kill switch, an emptied
   one, a file that disappears and comes back.
+- **The events** are tested without a server: reading the envelope, what each event leads to and when a message is
+  acknowledged, delivered again or given up.
 - **The use cases** run against an in-memory trading client that follows trading's internal API: stale sequences,
   refusals, trades that fill the cheapest offer first, a market whose reads fail. The same client serves the local mode.
   The periodic check is also run with a scripted quote run, for every way a run can end and every place the next one
@@ -214,10 +263,11 @@ npm test             # npm test -- --coverage for the report (80 % gate on lines
   only on transient answers, the circuit breaker (and which calls it turned away without a request), no redirect, no token
   in a log. A real HTTP server covers the wire format, timeouts and a refused connection. The periodic check is also run over
   this real client, so a market behind one that fails and opens the circuit is still reached.
-- **The contract tests** fail when the outgoing contract is not a compatible subset of the copy of trading's file, when a
-  PUT body or a parsed book does not match trading's schemas, or when a copy differs from the hash recorded for it. They
-  read the copies in `contracts/external`, never the network. A further test compares each copy with the file in the
-  sibling repository; it runs only where that repository sits next to this one and is skipped in the pipeline.
+- **The contract tests** fail when an event example is not valid against its publisher's schema, when the outgoing
+  contract is not a compatible subset of the copy of trading's file, when a PUT body or a parsed book does not match
+  trading's schemas, or when a copy differs from the hash recorded for it. They read the copies in `contracts/external`,
+  never the network. A further test compares each copy with the file in the sibling repository; it runs only where that
+  repository sits next to this one and is skipped in the pipeline.
 
 The chart is checked the way the pipeline checks it: `helm lint helm -f helm/values-dev.yaml` (and the prod values) and
 `helm template market-maker helm -f helm/values-prod.yaml | kubeconform -strict`.
@@ -226,13 +276,13 @@ The chart is checked the way the pipeline checks it: `helm lint helm -f helm/val
 
 | Folder | Holds | May import |
 |---|---|---|
-| `src/domain` | Units, the book, the offers, the pricing; no I/O | nothing outside the domain |
-| `src/usecases` | The quote run, the periodic check; the ports (interfaces) and the errors they throw | the domain |
-| `src/adapters` | The trading client with its token provider, the periodic-check scheduler, the clock and delay, the runtime-file watcher, an in-memory trading client for local runs and tests | use cases and domain |
+| `src/domain` | Units, the book, the offers, the pricing, the reading of an event; no I/O | nothing outside the domain |
+| `src/usecases` | The quote run, the periodic check, the reaction to an event; the ports (interfaces) and the errors they throw | the domain |
+| `src/adapters` | The NATS consumers and message handlers, the trading client with its token provider, the periodic-check scheduler, the clock and delay, the runtime-file watcher, an in-memory trading client for local runs and tests | use cases and domain |
 | `src/web` | The health routes | use cases |
-| `src/main.ts` | Composition root | everything |
+| `src/main.ts` | Composition root: builds and starts the consumers and the periodic check | everything |
 | `src/config.ts`, `src/shutdown.ts`, `src/logger.ts` | Typed configuration, the shutdown sequence (its steps are passed in, so it is tested with fake timers), the structured logger (credentials redacted) | the logger port |
-| `contracts` | The outgoing contract to trading and an unchanged copy of trading's internal contract | |
+| `contracts` | The consumed events, the outgoing contract to trading and unchanged copies of the files of markets and trading | |
 | `helm` | Chart with dev and prod values, a watched runtime ConfigMap and a `helm test` smoke test | |
 
 The lint fails when an inner layer imports an outer one.
