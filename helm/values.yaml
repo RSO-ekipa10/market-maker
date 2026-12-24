@@ -79,6 +79,25 @@ probes:
   readiness: {path: /health/ready, periodSeconds: 10, timeoutSeconds: 4, failureThreshold: 3}
   liveness: {path: /health/live, periodSeconds: 10, timeoutSeconds: 1, failureThreshold: 3}
 
+# Admits only the smoke test Pod of this release to the bot's port, and lets the bot reach only trading's internal port
+# (trading.port above), NATS, the identity provider and DNS. Needs a network policy engine in the cluster; without one it
+# has no effect. The destinations are Pods of the release's own namespace, picked by the labels below: a label that
+# matches nothing cuts the bot off from that service. Off here, on in values-prod.yaml.
+networkPolicy:
+  enabled: false
+  egress:
+    trading:
+      podLabels: {app.kubernetes.io/name: trading}
+    # The ports are those of the Pods and follow NATS_URL and KEYCLOAK_URL above.
+    nats:
+      podLabels: {app.kubernetes.io/name: nats}
+      port: 4222
+    keycloak:
+      podLabels: {app.kubernetes.io/name: identity}
+      port: 8080
+    # Selected by its kubernetes.io/metadata.name label, which every namespace carries.
+    dnsNamespaceLabels: {kubernetes.io/metadata.name: kube-system}
+
 # Pod of "helm test", run after every deploy; it requests the readiness endpoint through the Service.
 smokeTest:
   image: docker.io/library/busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4

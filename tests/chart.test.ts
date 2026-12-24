@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { Ajv } from "ajv";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 import { RUNTIME_KEYS, loadConfig } from "../src/config.js";
@@ -95,5 +96,29 @@ describe("the runtime file", () => {
     const sums = [...deployment.matchAll(/include \(print \$\.Template\.BasePath "([^"]+)"\)/g)].map((match) => match[1]);
     expect(sums).toEqual(["/configmap.yaml"]);
     expect(read("helm/templates/runtime-configmap.yaml")).toContain("runtime.env: |");
+  });
+});
+
+describe("the network policy", () => {
+  interface Values {
+    env: Record<string, string>;
+    networkPolicy: { egress: { nats: { port: number }; keycloak: { port: number } } };
+  }
+  const values = parse(read("helm/values.yaml")) as Values;
+
+  it("is on in production", () => {
+    expect(parse(read("helm/values-prod.yaml"))).toMatchObject({ networkPolicy: { enabled: true } });
+  });
+
+  it("opens the ports that the URLs of the bot dial", () => {
+    const { nats, keycloak } = values.networkPolicy.egress;
+    expect(String(nats.port)).toBe(new URL(values.env.NATS_URL!).port);
+    expect(String(keycloak.port)).toBe(new URL(values.env.KEYCLOAK_URL!).port);
+  });
+
+  it("refuses a destination without labels, which would open the port to every Pod", () => {
+    const validate = new Ajv({ strict: false, validateSchema: false }).compile(JSON.parse(read("helm/values.schema.json")) as object);
+    expect(validate(values)).toBe(true);
+    expect(validate({ ...values, networkPolicy: { enabled: true, egress: { ...values.networkPolicy.egress, trading: { podLabels: {} } } } })).toBe(false);
   });
 });

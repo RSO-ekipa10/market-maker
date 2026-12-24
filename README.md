@@ -301,8 +301,26 @@ see [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). The image hold
 dependencies and runs as a non-root user on a read-only file system.
 
 The chart (`helm`) creates a Deployment (one Pod, `Recreate`), a Service, the environment ConfigMap, the runtime
-ConfigMap and a `helm test` smoke test. The Service exists only so the smoke test can reach `GET /health/ready` by
-name; nothing else routes to the bot. The runtime ConfigMap is mounted as a directory, and a change to it does not
+ConfigMap, a `helm test` smoke test and, when `networkPolicy.enabled` is set (the prod values set it), a NetworkPolicy.
+The Service exists only so the smoke test can reach `GET /health/ready` by name; nothing else routes to the bot. The
+NetworkPolicy admits that smoke test Pod to the HTTP port and lets the bot reach only trading's internal port, NATS, the
+identity provider and DNS; it picks them by the Pod labels in `networkPolicy.egress` and needs a network policy engine in
+the cluster. The runtime ConfigMap is mounted as a directory, and a change to it does not
 restart the Pod. The optional Secret `market-maker-env` (`MARKET_MAKER_CLIENT_SECRET`) is created by the pipeline from
 the organization secret `MARKET_MAKER_ENV` and is never part of the chart; the pipeline also passes the image tag and
 digest.
+
+## Follow-ups
+
+Recorded, not built:
+
+- **Before the first deploy.** The organization secret `MARKET_MAKER_ENV` needs `MARKET_MAKER_CLIENT_SECRET`, with the
+  secret that the identity provider's realm has for the client `market-maker`. Merges only build the image until the
+  pipeline's `deploy` input is switched on.
+- **NATS logins.** The broker has none, so its NetworkPolicy is the only control. With logins the bot needs the right to
+  create and consume the durable consumer `market-maker` on the streams `MARKETS` and `TRADING`.
+- **Network policy engine.** Without one in the cluster the NetworkPolicy has no effect.
+- **Kill switch and resting offers.** `QUOTING_ENABLED=false` leaves the resting offers, which keep filling. Whether it
+  should also withdraw them (an empty replacement in every open market) is open.
+- **Starting prices.** A market that starts at 0.01 or 0.99 has offers on one side only at the default spread. Whether
+  markets should narrow the range of starting prices to 0.02 to 0.98 is open.

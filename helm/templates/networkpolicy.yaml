@@ -1,0 +1,43 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- $egress := .Values.networkPolicy.egress }}
+# The only paths of the bot. In: the smoke test Pod of this release to the HTTP port; nothing else calls the bot, and the
+# kubelet's probes come from the node. Out: trading's internal port, NATS, the identity provider (for the service token)
+# and DNS. The smoke test Pod carries the same selector labels but has to reach the Service, so the policy leaves it out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "market-maker.fullname" . }}
+  labels:
+    {{- include "market-maker.labels" . | nindent 4 }}
+spec:
+  policyTypes: [Ingress, Egress]
+  podSelector:
+    matchLabels:
+      {{- include "market-maker.selectorLabels" . | nindent 6 }}
+    matchExpressions:
+      - {key: app.kubernetes.io/component, operator: NotIn, values: [smoke-test]}
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: smoke-test}
+      ports:
+        - {port: http, protocol: TCP}
+  egress:
+    - to:
+        - podSelector: {matchLabels: {{ toJson $egress.trading.podLabels }}}
+      ports:
+        - {port: {{ .Values.trading.port }}, protocol: TCP}
+    - to:
+        - podSelector: {matchLabels: {{ toJson $egress.nats.podLabels }}}
+      ports:
+        - {port: {{ $egress.nats.port }}, protocol: TCP}
+    - to:
+        - podSelector: {matchLabels: {{ toJson $egress.keycloak.podLabels }}}
+      ports:
+        - {port: {{ $egress.keycloak.port }}, protocol: TCP}
+    - to:
+        - namespaceSelector: {matchLabels: {{ toJson $egress.dnsNamespaceLabels }}}
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+{{- end }}
