@@ -151,6 +151,8 @@ const TURNED_AWAY_ROWS: Row[] = [
   [401, problem(401, "unauthorized"), unavailable("service")],
   [403, problem(403, "forbidden"), unavailable("service")],
 ];
+/** Requests trading's server refuses before it reads them. The bot never sends one, so it would be a defect. */
+const URI_TOO_LONG_ROW: Row = [414, problem(414, "uri_too_long"), violation];
 const BUSY_ROW: Row = [503, problem(503, "concurrent_update"), unavailable("call")];
 
 const LIST_ROWS: Row[] = [
@@ -164,6 +166,7 @@ const BOOK_ROWS: Row[] = [
   [400, problem(400, "validation_failed"), violation],
   [404, problem(404, "not_found"), resolvesTo(null)],
   ...TURNED_AWAY_ROWS,
+  URI_TOO_LONG_ROW,
   BUSY_ROW,
 ];
 const PUT_ROWS: Row[] = [
@@ -172,6 +175,9 @@ const PUT_ROWS: Row[] = [
   [404, problem(404, "not_found"), resolvesTo({ kind: "not_found" })],
   [409, problem(409, "stale_sequence", { tradeSequence: 9 }), resolvesTo({ kind: "stale_sequence", tradeSequence: 9 })],
   ...TURNED_AWAY_ROWS,
+  [413, problem(413, "payload_too_large"), violation],
+  URI_TOO_LONG_ROW,
+  [415, problem(415, "unsupported_media_type"), violation],
   BUSY_ROW,
 ];
 

@@ -160,6 +160,7 @@ paths:
         '401': {$ref: '#/components/responses/Problem'}
         '403': {$ref: '#/components/responses/Problem'}
         '404': {$ref: '#/components/responses/Problem'}
+        '414': {$ref: '#/components/responses/Problem'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
   /v1/internal/markets/{marketId}/bot-orders:
     put:
@@ -192,4 +193,7 @@ paths:
             stop quoting this market. `insufficient_holdings` is a defect, since the bot checks the backing first.
           content:
             application/problem+json: {schema: {$ref: '#/components/schemas/Problem'}}
+        '413': {$ref: '#/components/responses/Problem'}
+        '414': {$ref: '#/components/responses/Problem'}
+        '415': {$ref: '#/components/responses/Problem'}
         '503': {$ref: '#/components/responses/ServiceUnavailable'}
