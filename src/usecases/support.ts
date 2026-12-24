@@ -9,6 +9,11 @@ export const STALE_RETRY_ATTEMPTS = 5;
 export const STALE_RETRY_BASE_DELAY_MS = 100;
 /** Markets per page of the periodic check: trading's default; its maximum is 500. */
 export const LIST_PAGE_SIZE = 100;
+/**
+ * An event written this long before the process started needs no quote run: the start-up check reads every open book
+ * anyway. The margin covers clocks that differ between the publisher and the bot.
+ */
+export const EVENT_BEFORE_START_MARGIN_MS = 60_000;
 
 /** The wait before attempt `attempt + 1`; `attempt` counts from 1. */
 export function staleRetryDelayMs(attempt: number, random: Random): number {
