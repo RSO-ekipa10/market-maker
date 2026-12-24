@@ -257,7 +257,8 @@ npm run test:integration   # the consumers against a real NATS server; needs a r
 - **The integration test** runs the two consumers against a NATS 2.15 server with JetStream, started through
   Testcontainers: how the durable consumers are created and updated, that a deleted consumer or stream is set up again,
   a lost connection, and when a message is acknowledged, kept in progress, delivered again or given up. The coverage
-  gate leaves the consumer loop out, so this test is its only check.
+  gate leaves the consumer loop out, so this test is its only check. It runs on every pull request and push to `main`
+  in a workflow of its own, [`integration.yml`](.github/workflows/integration.yml).
 - **The events** are tested without a server: reading the envelope, what each event leads to and when a message is
   acknowledged, delivered again or given up.
 - **The use cases** run against an in-memory trading client that follows trading's internal API: stale sequences,
