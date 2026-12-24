@@ -11,12 +11,23 @@ const SECRET_PATHS = [
   "req.headers.cookie",
 ];
 
+/**
+ * Node puts the bytes of a request it could not parse on the error as `rawPacket`, token and all; Fastify logs that
+ * error at trace level. Redaction cannot find a token inside bytes, so the field goes.
+ */
+function serializeError(error: unknown): unknown {
+  const serialized: unknown = pino.stdSerializers.err(error as Error);
+  if (typeof serialized === "object" && serialized !== null && "rawPacket" in serialized) delete serialized.rawPacket;
+  return serialized;
+}
+
 /** Structured JSON logger with ISO timestamps; the paths above are replaced by "[redacted]". */
 export function createLogger(level: string, destination?: DestinationStream): Logger {
   const options = {
     level,
     base: { service: "market-maker" },
     timestamp: pino.stdTimeFunctions.isoTime,
+    serializers: { err: serializeError },
     redact: { paths: SECRET_PATHS, censor: "[redacted]" },
   };
   return pino(options, destination);
