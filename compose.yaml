@@ -3,6 +3,7 @@
 # logs that they are missing, and readiness answers 200 with broker "disconnected".
 #   docker compose up --build
 #   curl http://localhost:8090/health/ready
+#   curl http://localhost:9464/metrics
 # Port 8090, because trading's own compose file publishes its API on 8080.
 name: chance-market-maker
 
@@ -25,6 +26,7 @@ services:
       RECHECK_INTERVAL_MS: "5000"
     ports:
       - "127.0.0.1:8090:8080"
+      - "127.0.0.1:9464:9464"
 
 volumes:
   nats-data:

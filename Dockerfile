@@ -23,6 +23,6 @@ COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=compile /app/dist ./dist
 # Unprivileged user of the base image; the chart also demands non-root and a read-only root file system.
 USER node
-# The health probes are the only listener.
-EXPOSE 8080
+# The health probes (8080) and GET /metrics (9464, METRICS_PORT) are the only listeners.
+EXPOSE 8080 9464
 CMD ["node", "dist/main.js"]

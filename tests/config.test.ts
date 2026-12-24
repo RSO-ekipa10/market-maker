@@ -36,6 +36,7 @@ describe("loadConfig", () => {
       appEnv: "production",
       isLocal: false,
       port: 8080,
+      metricsPort: 9464,
       logLevel: "info",
       runtimeConfigFile: null,
       runtimeConfigPollMs: 10_000,
@@ -175,6 +176,15 @@ describe("loadConfig", () => {
     ]);
     expect(() => loadConfig(env)).toThrow(/^Invalid configuration:/);
     expect(() => loadConfig(env)).not.toThrow(/Prod_1|loud|99999/);
+  });
+
+  it("serves the metrics on a port of their own, never the probes' one", () => {
+    const clash = ["METRICS_PORT must differ from PORT"];
+
+    expect(loadConfig({ ...PRODUCTION, METRICS_PORT: "9100" }).metricsPort).toBe(9100);
+    expect(problemsOf({ ...PRODUCTION, METRICS_PORT: "8080" })).toEqual(clash);
+    expect(problemsOf({ ...PRODUCTION, PORT: "9464" })).toEqual(clash);
+    expect(problemsOf({ ...PRODUCTION, METRICS_PORT: "0" })).toEqual(["METRICS_PORT must be an integer from 1 to 65535"]);
   });
 
   it.each(["0", "-1", "80.5", "eighty", "12abc"])("refuses the port %s", (port) => {

@@ -1,5 +1,8 @@
-{{- /* The three keys of $own follow service.port, trading and the mount; the schema refuses them under env. */ -}}
-{{- $own := dict "PORT" (toString .Values.service.port) "TRADING_URL" (include "market-maker.tradingUrl" .) "RUNTIME_CONFIG_FILE" (include "market-maker.runtimeFile" .) -}}
+{{- /* The keys of $own follow service.port, metrics.port, trading and the mount; the schema refuses them under env. */ -}}
+{{- if eq (int .Values.metrics.port) (int .Values.service.port) }}
+{{- fail "metrics.port must differ from service.port" }}
+{{- end }}
+{{- $own := dict "PORT" (toString .Values.service.port) "METRICS_PORT" (toString .Values.metrics.port) "TRADING_URL" (include "market-maker.tradingUrl" .) "RUNTIME_CONFIG_FILE" (include "market-maker.runtimeFile" .) -}}
 apiVersion: v1
 kind: ConfigMap
 metadata:

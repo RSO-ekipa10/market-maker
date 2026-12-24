@@ -1,6 +1,7 @@
 import type { BotBook, BotMarket } from "../domain/book.js";
 import type { Offer } from "../domain/offers.js";
 import type { PricingSettings } from "../domain/pricing.js";
+import type { QuoteOutcome } from "./use-cases.js";
 
 // Ports: what the inner layers need from the outside, as interfaces. The adapters implement them, src/main.ts wires
 // them, the tests replace them with fakes.
@@ -80,6 +81,11 @@ export interface TradingClient {
   replaceBotOrders: (marketId: string, request: ReplaceOffersRequest, context: CallContext) => Promise<ReplaceResult>;
 }
 
+/** Told once how each quote run of one market ended, `error` when it threw. */
+export interface QuoteObserver {
+  runEnded(outcome: QuoteOutcome | { kind: "error" }): void;
+}
+
 /** What a quote run needs. */
 export interface QuoteDeps {
   logger: Logger;
@@ -89,4 +95,6 @@ export interface QuoteDeps {
   /** Pause and jitter of the wait after a stale answer. */
   delay: Delay;
   random: Random;
+  /** Counts the runs; without it none are counted. */
+  observer?: QuoteObserver;
 }

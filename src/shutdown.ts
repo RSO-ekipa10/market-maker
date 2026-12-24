@@ -23,7 +23,7 @@ export interface ShutdownSteps {
   stopRecheck: () => Promise<void>;
   /** Stops reading the runtime file, so no settings change while the server closes. */
   stopRuntimeConfig: () => Promise<void>;
-  /** Stops accepting connections and waits for open ones. */
+  /** Stops accepting connections and waits for open ones, the metrics listener after the server. */
   closeServer: () => Promise<void>;
 }
 

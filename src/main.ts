@@ -1,4 +1,6 @@
 import { FakeTradingClient } from "./adapters/fake/fake-trading-client.js";
+import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
+import { createQuoteMetrics } from "./adapters/metrics/quote-metrics.js";
 import { JetStreamConsumer, MARKETS_CONSUMER, TRADING_CONSUMER } from "./adapters/nats/jetstream-consumer.js";
 import { handleMarketMessage } from "./adapters/nats/message-handlers.js";
 import { RecheckScheduler } from "./adapters/recheck-scheduler.js";
@@ -87,7 +89,9 @@ async function start(): Promise<void> {
   await runtimeConfig?.start();
 
   const trading = buildTrading(config, log);
-  const quote = new QuoteMarket({ trading, settings: rules, clock: systemClock, delay: systemDelay, random: mathRandom, logger: log });
+  // The bot verifies no token, so no request names a tenant.
+  const metrics = createMetrics({ tenantOf: () => null });
+  const quote = new QuoteMarket({ trading, settings: rules, clock: systemClock, delay: systemDelay, random: mathRandom, logger: log, observer: createQuoteMetrics(metrics.registry) });
   const consumers = buildConsumers(config, new ReactToMarketEvent(quote, startedAt), log);
   const scheduler = new RecheckScheduler({
     recheck: new RecheckOpenMarkets({ trading, settings: rules, quote, logger: log }),
@@ -99,6 +103,7 @@ async function start(): Promise<void> {
   let draining = false;
   const server = buildHealthApp({
     logger: log,
+    metrics,
     checks: {
       brokerState: () => {
         if (consumers.length === 0) return "not_configured";
@@ -107,6 +112,8 @@ async function start(): Promise<void> {
       isDraining: () => draining,
     },
   });
+  const metricsServer = await startMetricsServer(metrics.registry, { port: config.metricsPort });
+  log.info({ port: metricsServer.port }, "Serving GET /metrics");
   await server.listen({ host: "0.0.0.0", port: config.port });
   // Last: events and the start-up check lead to calls at once.
   for (const consumer of consumers) consumer.start();
@@ -122,7 +129,11 @@ async function start(): Promise<void> {
       },
       stopRecheck: () => scheduler.stop(),
       stopRuntimeConfig: () => runtimeConfig?.stop() ?? Promise.resolve(),
-      closeServer: () => server.close(),
+      // The metrics go last, so that they can still be scraped while the server closes.
+      closeServer: async () => {
+        await server.close();
+        await metricsServer.close();
+      },
     },
     { logger: log, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
   );

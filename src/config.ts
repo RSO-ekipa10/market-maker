@@ -38,8 +38,10 @@ export interface Config {
   /** Environment name: lowercase letters, digits and dashes. "local" may leave out what the others require. */
   appEnv: string;
   isLocal: boolean;
-  /** Port the probes listen on; they are the only HTTP surface. */
+  /** Port the probes listen on. */
   port: number;
+  /** Where GET /metrics listens; never the probes' port. */
+  metricsPort: number;
   logLevel: string;
   /** The ConfigMap file with the runtime keys; null when the bot has none to watch. */
   runtimeConfigFile: string | null;
@@ -218,6 +220,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
 
   const port = reader.integer("PORT", 8080, 1, 65535);
+  const metricsPort = reader.integer("METRICS_PORT", 9464, 1, 65535);
+  if (metricsPort === port) reader.problems.push("METRICS_PORT must differ from PORT");
   const runtime = reader.runtime(DEFAULT_RUNTIME_SETTINGS);
   const shutdownDelayMs = reader.integer("SHUTDOWN_DELAY_MS", 0, 0, MAX_SHUTDOWN_DELAY_MS);
   const runtimeConfigFile = reader.string("RUNTIME_CONFIG_FILE") ?? null;
@@ -228,6 +232,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     appEnv,
     isLocal,
     port,
+    metricsPort,
     logLevel: runtime.logLevel,
     runtimeConfigFile,
     runtimeConfigPollMs,

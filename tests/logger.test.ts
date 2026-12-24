@@ -33,6 +33,16 @@ describe("createLogger", () => {
     expect(text).toContain("[redacted]");
   });
 
+  it("leaves out the raw bytes of a request that could not be parsed", () => {
+    const { lines, destination } = capture();
+    const error = Object.assign(new Error("Parse Error"), { code: "HPE_INVALID_METHOD", rawPacket: Buffer.from("Authorization: Bearer abc") });
+
+    createLogger("info", destination).info({ err: error }, "client error");
+
+    expect(lines[0]?.["err"]).toMatchObject({ message: "Parse Error", code: "HPE_INVALID_METHOD" });
+    expect(lines[0]?.["err"]).not.toHaveProperty("rawPacket");
+  });
+
   it("drops lines below the level", () => {
     const { lines, destination } = capture();
     const logger = createLogger("warn", destination);

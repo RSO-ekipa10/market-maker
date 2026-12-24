@@ -10,8 +10,8 @@ without a database. It offers YES and NO shares in every open market and prices 
 - A market closes or is resolved: nothing to do, trading cancels the offers itself.
 - Every `RECHECK_INTERVAL_MS`, and at start, it goes over all open markets, so a missed event costs a delay and no more.
 
-It also has the health probes, structured logs, a graceful shutdown and a runtime file that changes some settings while
-it runs.
+It also has the health probes, request metrics on a port of their own, structured logs, a graceful shutdown and a runtime
+file that changes some settings while it runs.
 
 ## Events
 
@@ -57,6 +57,7 @@ restart; a variable that is set in the environment keeps its value, whatever the
 |---|---|---|---|
 | `APP_ENV` | `production` | no | Name of the environment: lowercase letters, digits and dashes. `local` may leave out the settings for NATS, trading and Keycloak; any other name requires them |
 | `PORT` | `8080` | no | HTTP port of the health probes |
+| `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics`, 1 to 65535, never the same as `PORT` (see "Metrics") |
 | `LOG_LEVEL` | `info` | no | **runtime.** `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 | `QUOTING_ENABLED` | `true` | no | **runtime.** The kill switch: `false` stops every call to trading. The offers already resting stay and keep filling; it does not withdraw them |
 | `SPREAD_MICRO` | `20000` | no | **runtime.** The spread in microcredits per share, 20 000 to 200 000; each side's cheapest offer sits half of it above the reference price. The minimum keeps every level at or above the curve |
@@ -122,6 +123,37 @@ again and undoes a change made in the cluster. A lasting change goes into `helm/
 `broker` is `connected` while both consumers are consuming, `disconnected` otherwise (also while a stream is missing) and
 `not_configured` without `NATS_URL`. It is reported and never turned into a `503`, so a broker restart cannot stall a rollout. Any other path
 is a `404` problem (`application/problem+json`).
+
+## Metrics
+
+`GET /metrics` answers in the Prometheus text format on `METRICS_PORT` (9464), a listener of its own that answers `404`
+to every other path. The probes' port never serves it.
+[`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts) is the same module in every Node service of the
+platform (prom-client 15).
+
+| Series | Type | Labels |
+|---|---|---|
+| `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
+| `http_request_duration_seconds` | histogram, prom-client's default buckets | `method`, `route`, `status_code` |
+| `market_maker_quote_runs_total` | counter | `outcome` |
+| `market_maker_refused_puts_total` | counter | none |
+| `process_*`, `nodejs_*` | prom-client's default process metrics | |
+
+- The bot's HTTP surface is the three probes, so the request series count the probes (`route` is `/health/ready` and so
+  on), the `404` of any other path and the `400` of a malformed URL, which Fastify answers without any hook (`route` is
+  `unmatched` for both; a raw URL never becomes a label value).
+- `tenant` is always `none`: the bot verifies no token, and it never takes a tenant from a header or a body.
+- `outcome` is how one quote run of one market ended: `quoted`, `unchanged` (no `PUT` needed), `stopped`, `not_ready`,
+  `not_found`, `disabled` (the kill switch), `contended` (every attempt met a stale sequence), `refused`, or `error`
+  (the run threw: trading unavailable or an answer outside the contract). Callers that share a waiting run count once.
+- `market_maker_refused_puts_total` counts the lists that trading refused (`400`, or `409 insufficient_holdings`). The
+  bot checks them against the same rules first, so it should stay at 0. A list the bot itself held back is a `refused`
+  run, not a refused `PUT`.
+
+In the chart the port is `metrics.port`: it becomes `METRICS_PORT`, the container port `metrics` and the Pod
+annotations `prometheus.io/scrape`, `prometheus.io/port` and `prometheus.io/path`. The Service does not expose it, and
+rendering fails when it equals `service.port`. With `networkPolicy.enabled`, the port admits the namespace
+`networkPolicy.metrics.namespace` (`monitoring`).
 
 ## Pricing
 
@@ -202,7 +234,7 @@ On SIGTERM or SIGINT:
 1. **Drain.** `GET /health/ready` answers `503` from this moment; the service keeps working for `SHUTDOWN_DELAY_MS`.
 2. **Stop** both consumers (the message in hand is finished and settled), the periodic check (a run in progress ends after
    the market it is quoting), then the runtime-file watcher.
-3. **Close** the HTTP server and exit with `0`. If stopping and closing take more than 10 seconds after the delay, the
+3. **Close** the HTTP server, then the metrics listener, and exit with `0`. If stopping and closing take more than 10 seconds after the delay, the
    process exits with `1`.
 
 A second signal changes nothing.
@@ -227,6 +259,7 @@ npm ci
 npm run build
 APP_ENV=local npm start          # an in-memory trading with one open demo market, no NATS: only the periodic check quotes
 curl http://localhost:8080/health/ready
+curl http://localhost:9464/metrics
 ```
 
 In local mode the demo market (5000 credits at 0.60, closing in 30 days) is quoted on start and every
@@ -284,7 +317,7 @@ The chart is checked the way the pipeline checks it: `helm lint helm -f helm/val
 |---|---|---|
 | `src/domain` | Units, the book, the offers, the pricing, the reading of an event; no I/O | nothing outside the domain |
 | `src/usecases` | The quote run, the periodic check, the reaction to an event; the ports (interfaces) and the errors they throw | the domain |
-| `src/adapters` | The NATS consumers and message handlers, the trading client with its token provider, the periodic-check scheduler, the clock and delay, the runtime-file watcher, an in-memory trading client for local runs and tests | use cases and domain |
+| `src/adapters` | The NATS consumers and message handlers, the trading client with its token provider, the periodic-check scheduler, the clock and delay, the request and quote-run metrics, the runtime-file watcher, an in-memory trading client for local runs and tests | use cases and domain |
 | `src/web` | The health routes | use cases |
 | `src/main.ts` | Composition root: builds and starts the consumers and the periodic check | everything |
 | `src/config.ts`, `src/shutdown.ts`, `src/logger.ts` | Typed configuration, the shutdown sequence (its steps are passed in, so it is tested with fake timers), the structured logger (credentials redacted) | the logger port |
@@ -303,7 +336,7 @@ dependencies and runs as a non-root user on a read-only file system.
 The chart (`helm`) creates a Deployment (one Pod, `Recreate`), a Service, the environment ConfigMap, the runtime
 ConfigMap, a `helm test` smoke test and, when `networkPolicy.enabled` is set (the prod values set it), a NetworkPolicy.
 The Service exists only so the smoke test can reach `GET /health/ready` by name; nothing else routes to the bot. The
-NetworkPolicy admits that smoke test Pod to the HTTP port and lets the bot reach only trading's internal port, NATS, the
+NetworkPolicy admits that smoke test Pod to the HTTP port and the monitoring namespace to the metrics port, and lets the bot reach only trading's internal port, NATS, the
 identity provider and DNS; it picks them by the Pod labels in `networkPolicy.egress` and needs a network policy engine in
 the cluster. The runtime ConfigMap is mounted as a directory, and a change to it does not
 restart the Pod. The optional Secret `market-maker-env` (`MARKET_MAKER_CLIENT_SECRET`) is created by the pipeline from
