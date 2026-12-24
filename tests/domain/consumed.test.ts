@@ -56,6 +56,13 @@ describe("readMarketNotice", () => {
     }
   });
 
+  it("reads a sale like a buy, so that it leads to a new quote", () => {
+    const [buy, sale] = ["buy", "sale"].map((kind) => readMarketNotice(eventOf(TRADE, { data: { kind, tradeSequence: 8 } })));
+
+    expect(sale).toMatchObject({ kind: "trade_executed", tradeSequence: 8 });
+    expect(sale).toEqual(buy);
+  });
+
   it("does without a correlation id and a readable time", () => {
     for (const time of [undefined, "yesterday", "2026-13-01T09:00:00Z", "2026-12-01", 5]) {
       expect(readMarketNotice(eventOf(OPENED, { time, correlationid: "" })), String(time)).toMatchObject({ time: null, correlationId: null });

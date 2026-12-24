@@ -1,12 +1,12 @@
 # market-maker
 
 The market-maker bot of **Chance**: a stateless Node.js service (TypeScript, Fastify) without a user interface and
-without a database. It offers YES and NO shares in every open market and prices them again as they are bought.
+without a database. It offers YES and NO shares in every open market and prices them again after every trade.
 
 ## What it does
 
-- A market opens, or somebody buys from the bot: it reads the market's book from trading, computes its offers and
-  replaces the resting ones.
+- A market opens, or somebody buys from the bot or sells shares back: it reads the market's book from trading, computes
+  its offers and replaces the resting ones.
 - A market closes or is resolved: nothing to do, trading cancels the offers itself.
 - Every `RECHECK_INTERVAL_MS`, and at start, it goes over all open markets, so a missed event costs a delay and no more.
 
@@ -22,7 +22,7 @@ it uses is in [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
 |---|---|---|
 | `MARKETS` (markets) | `MarketOpened` | quotes the market |
 | `MARKETS` (markets) | `MarketClosed`, `MarketResolved` (any outcome) | logs it |
-| `TRADING` (trading) | `TradeExecuted` | quotes the market again |
+| `TRADING` (trading) | `TradeExecuted`, for a buy or a sale | quotes the market again |
 
 Each stream has one durable pull consumer named `market-maker`, created or updated on every connect. A new one gets the
 events published from then on; an existing one goes on where it stopped, and events written more than 60 seconds before
