@@ -1,0 +1,560 @@
+asyncapi: 3.0.0
+info:
+  title: Chance trading events
+  version: 0.1.0
+  description: |
+    The integration events the trading service publishes to NATS JetStream, and the events it consumes from other
+    services.
+
+    Publishing
+    - Each message is a CloudEvents 1.0 envelope in structured JSON mode; the message body is the whole envelope.
+    - They go to the JetStream stream `TRADING`, which holds subjects `chance.trading.>` on file storage with limits
+      retention (30 days unless configured otherwise) and a 2 minute duplicate window. The NATS header `Nats-Msg-Id`
+      repeats the event `id`.
+    - The NATS subject is `chance.trading.<Event>.<tenantId>`. The CloudEvents subject is `market/<marketId>` or
+      `withdrawal/<withdrawalId>`.
+    - Events are written to the outbox in the same transaction as the ledger events. Ledger event types stay
+      inside trading, and published events carry ids only, never names or e-mail addresses.
+    - Delivery is at least once. The outbox relay publishes in the order of writing, so events of one market stay in
+      order. Consumers should deduplicate on the event `id`, read the tenant from `tenantid` and skip fields they do
+      not know.
+
+    Units
+    - `amount` is a whole number of credits (payments' unit).
+    - Fields ending in `Micro` are exact integers in micro-units: microcredits (1 credit = 1 000 000), microshares
+      (1 share = 1 000 000), and prices in microcredits per share.
+
+    Consuming
+    - A durable pull consumer named `trading` reads the events below. Each is applied in the same transaction as its
+      inbox record.
+    - Stream `TENANTS`: TenantCreated, TenantSuspended, TenantReactivated. Stream `MARKETS`: MarketOpened, MarketClosed, MarketResolved. Stream `PAYMENTS`:
+      DepositSucceeded, WithdrawalFailed.
+defaultContentType: application/json
+servers:
+  nats:
+    host: nats:4222
+    protocol: nats
+    description: A NATS server with JetStream, addressed by its Kubernetes service name. Local runs use localhost:4222.
+
+channels:
+  tradeExecuted:
+    address: chance.trading.TradeExecuted.{tenantId}
+    description: A trader bought from the market maker's offers. Market-data records a price point and the bot re-prices.
+    parameters:
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      TradeExecuted:
+        $ref: '#/components/messages/TradeExecuted'
+  marketFunded:
+    address: chance.trading.MarketFunded.{tenantId}
+    description: The creator's funding has been turned into share pairs in the market's bot account. Audit reads it (M3).
+    parameters:
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      MarketFunded:
+        $ref: '#/components/messages/MarketFunded'
+  marketSettled:
+    address: chance.trading.MarketSettled.{tenantId}
+    description: A resolved market has paid every winning share, or refunded its traders, and returned the bot account's remaining holdings to its creator.
+    parameters:
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      MarketSettled:
+        $ref: '#/components/messages/MarketSettled'
+  withdrawalRefunded:
+    address: chance.trading.WithdrawalRefunded.{tenantId}
+    description: The credits of a failed withdrawal were returned (payments' proposal). Payments then marks the withdrawal refunded.
+    parameters:
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      WithdrawalRefunded:
+        $ref: '#/components/messages/WithdrawalRefunded'
+  tenantCreated:
+    address: chance.tenants.TenantCreated.{tenantId}
+    description: Read from the stream TENANTS. Trading creates and migrates the new tenant's schema.
+    parameters:
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      TenantCreated:
+        $ref: '#/components/messages/TenantCreated'
+  tenantSuspended:
+    address: chance.tenants.TenantSuspended.{tenantId}
+    description: |
+      Read from the stream TENANTS. Trading keeps the tenant's status and refuses new orders while it is suspended. An
+      event applies only when its `data.statusVersion` is above the version trading holds for the tenant.
+    parameters:
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      TenantSuspended:
+        $ref: '#/components/messages/TenantSuspended'
+  tenantReactivated:
+    address: chance.tenants.TenantReactivated.{tenantId}
+    description: Read from the stream TENANTS. The tenant may place orders again; the same version rule applies.
+    parameters:
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      TenantReactivated:
+        $ref: '#/components/messages/TenantReactivated'
+  marketLifecycle:
+    address: chance.markets.{event}.{tenantId}
+    description: |
+      Read from the stream MARKETS through a single consumer, which keeps the events of one market in order.
+      - MarketOpened: store a copy of the market.
+      - MarketClosed: stop accepting orders and cancel the bot's offers.
+      - MarketResolved: cancel the offers, settle the market once and publish MarketSettled.
+      An event changes the stored copy only if its `version` is newer. The `outcome` of MarketResolved is `YES` or `NO`,
+      which decides which shares win, or `INVALID`, which voids every share, refunds what each trader paid into the
+      market and returns the rest to the creator. Any other value breaks the contract and the event is skipped.
+    parameters:
+      event:
+        enum:
+          - MarketOpened
+          - MarketClosed
+          - MarketResolved
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      MarketOpened:
+        $ref: '#/components/messages/MarketOpened'
+      MarketClosed:
+        $ref: '#/components/messages/MarketClosed'
+      MarketResolved:
+        $ref: '#/components/messages/MarketResolved'
+  payments:
+    address: chance.payments.{event}.{tenantId}
+    description: Read from the stream PAYMENTS. DepositSucceeded credits the account once per deposit, and WithdrawalFailed refunds once per withdrawal.
+    parameters:
+      event:
+        enum:
+          - DepositSucceeded
+          - WithdrawalFailed
+      tenantId:
+        description: The tenant id (a UUID).
+    messages:
+      DepositSucceeded:
+        $ref: '#/components/messages/DepositSucceeded'
+      WithdrawalFailed:
+        $ref: '#/components/messages/WithdrawalFailed'
+
+operations:
+  publishTradeExecuted:
+    action: send
+    channel:
+      $ref: '#/channels/tradeExecuted'
+    summary: Stored in the outbox by the transaction that records the trade.
+  publishMarketFunded:
+    action: send
+    channel:
+      $ref: '#/channels/marketFunded'
+    summary: Stored in the outbox by the transaction of the funding call.
+  publishMarketSettled:
+    action: send
+    channel:
+      $ref: '#/channels/marketSettled'
+    summary: Stored in the outbox by the transaction that settles the market after MarketResolved.
+  publishWithdrawalRefunded:
+    action: send
+    channel:
+      $ref: '#/channels/withdrawalRefunded'
+    summary: Stored in the outbox by the transaction that refunds a failed withdrawal, once for each withdrawal id.
+  receiveTenantCreated:
+    action: receive
+    channel:
+      $ref: '#/channels/tenantCreated'
+  receiveTenantSuspended:
+    action: receive
+    channel:
+      $ref: '#/channels/tenantSuspended'
+  receiveTenantReactivated:
+    action: receive
+    channel:
+      $ref: '#/channels/tenantReactivated'
+  receiveMarketLifecycle:
+    action: receive
+    channel:
+      $ref: '#/channels/marketLifecycle'
+  receivePayments:
+    action: receive
+    channel:
+      $ref: '#/channels/payments'
+
+components:
+  messages:
+    TradeExecuted:
+      name: TradeExecuted
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/TradeExecutedEvent'
+    MarketFunded:
+      name: MarketFunded
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/MarketFundedEvent'
+    MarketSettled:
+      name: MarketSettled
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/MarketSettledEvent'
+    WithdrawalRefunded:
+      name: WithdrawalRefunded
+      contentType: application/json
+      headers:
+        $ref: '#/components/schemas/NatsHeaders'
+      payload:
+        $ref: '#/components/schemas/WithdrawalRefundedEvent'
+    TenantCreated:
+      name: TenantCreated
+      title: Tenant created (consumed)
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ConsumedEvent'
+    TenantSuspended:
+      name: TenantSuspended
+      title: Tenant suspended (consumed; the full schema is in the tenants contract)
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ConsumedEvent'
+    TenantReactivated:
+      name: TenantReactivated
+      title: Tenant reactivated (consumed; the full schema is in the tenants contract)
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ConsumedEvent'
+    MarketOpened:
+      name: MarketOpened
+      title: Market opened (consumed; the full schema is in the markets contract)
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ConsumedEvent'
+    MarketClosed:
+      name: MarketClosed
+      title: Market closed (consumed)
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ConsumedEvent'
+    MarketResolved:
+      name: MarketResolved
+      title: Market resolved (consumed)
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ConsumedEvent'
+    DepositSucceeded:
+      name: DepositSucceeded
+      title: Deposit succeeded (consumed; the full schema is in the payments contract)
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ConsumedEvent'
+    WithdrawalFailed:
+      name: WithdrawalFailed
+      title: Withdrawal failed (consumed)
+      contentType: application/json
+      payload:
+        $ref: '#/components/schemas/ConsumedEvent'
+
+  schemas:
+    NatsHeaders:
+      type: object
+      required:
+        - Nats-Msg-Id
+      properties:
+        Nats-Msg-Id:
+          type: string
+          format: uuid
+          description: The CloudEvent id. JetStream discards a repeat of the same id within the duplicate window.
+    Side:
+      type: string
+      enum:
+        - 'YES'
+        - 'NO'
+    Outcome:
+      type: string
+      enum:
+        - 'YES'
+        - 'NO'
+        - 'INVALID'
+      description: How a resolved market ended. A winning share pays 1 credit; `INVALID` cancels the market and refunds the traders.
+    Micro:
+      type: integer
+      minimum: 0
+      maximum: 9007199254740991
+    Amount:
+      type: integer
+      minimum: 1
+      maximum: 1000000
+      description: A whole number of credits (payments' unit).
+    CloudEventEnvelope:
+      type: object
+      required:
+        - specversion
+        - id
+        - source
+        - type
+        - subject
+        - time
+        - datacontenttype
+        - tenantid
+        - correlationid
+        - causationid
+        - data
+      properties:
+        specversion:
+          type: string
+          const: '1.0'
+        id:
+          type: string
+          format: uuid
+          description: A UUIDv7 that consumers use to deduplicate.
+        source:
+          type: string
+          const: /chance/trading
+        type:
+          type: string
+          pattern: '^si\.chance\.trading\.[A-Za-z]+\.v[0-9]+$'
+        subject:
+          type: string
+          pattern: '^(market|withdrawal)/'
+        time:
+          type: string
+          format: date-time
+        datacontenttype:
+          type: string
+          const: application/json
+        tenantid:
+          type: string
+          format: uuid
+        correlationid:
+          type: string
+          minLength: 1
+        causationid:
+          type: string
+          minLength: 1
+          description: Identifies what led to this event, either a request or a consumed event.
+        data:
+          type: object
+    TradeExecutedData:
+      type: object
+      additionalProperties: false
+      required:
+        - tradeId
+        - marketId
+        - userId
+        - side
+        - sharesMicro
+        - costMicro
+        - averagePriceMicro
+        - lastPriceMicro
+        - yesPriceMicro
+        - tradeSequence
+        - executedAt
+      description: |
+        Every price refers to the side that was bought, except `yesPriceMicro`. Market-data derives `price_yes` as
+        `yesPriceMicro` / 1 000 000, takes the volume in credits from `costMicro` (microcredits) and the volume in
+        shares from `sharesMicro` (microshares).
+      properties:
+        tradeId:
+          type: string
+          format: uuid
+        marketId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+          description: The subject of the buyer.
+        side:
+          $ref: '#/components/schemas/Side'
+        sharesMicro:
+          $ref: '#/components/schemas/Micro'
+        costMicro:
+          $ref: '#/components/schemas/Micro'
+        averagePriceMicro:
+          type: integer
+          minimum: 1
+          maximum: 999999
+        lastPriceMicro:
+          type: integer
+          minimum: 10000
+          maximum: 990000
+          description: The price of the highest price level the trade reached, for the side that was bought.
+        yesPriceMicro:
+          type: integer
+          minimum: 10000
+          maximum: 990000
+          description: |
+            `lastPriceMicro` expressed as a YES price. A YES buy keeps it unchanged. A NO buy converts it to 1000000
+            minus the value, since one YES share and one NO share together are worth exactly 1 credit. For example, a NO
+            buy at 300000 gives a YES price of 700000.
+        tradeSequence:
+          type: integer
+          minimum: 1
+          description: The market's trade sequence after this trade. The bot uses it as its next basedOnSequence and market-data uses it for ordering.
+        executedAt:
+          type: string
+          format: date-time
+    MarketFundedData:
+      type: object
+      additionalProperties: false
+      required:
+        - marketId
+        - creatorId
+        - amount
+        - fundedAt
+      properties:
+        marketId:
+          type: string
+          format: uuid
+        creatorId:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Amount'
+        fundedAt:
+          type: string
+          format: date-time
+    MarketSettledData:
+      type: object
+      additionalProperties: false
+      required:
+        - marketId
+        - outcome
+        - creatorId
+        - payoutTotalMicro
+        - payoutCount
+        - returnedToCreatorMicro
+        - settledAt
+      properties:
+        marketId:
+          type: string
+          format: uuid
+        outcome:
+          $ref: '#/components/schemas/Outcome'
+        creatorId:
+          type: string
+        payoutTotalMicro:
+          $ref: '#/components/schemas/Micro'
+          description: |
+            The total paid to users: for their winning shares, or for `INVALID` the refunds of what they paid into the
+            market, cut in proportion when the market held less than that.
+        payoutCount:
+          type: integer
+          minimum: 0
+          description: How many users received a payout or refund greater than zero.
+        returnedToCreatorMicro:
+          $ref: '#/components/schemas/Micro'
+          description: |
+            The amount sent back to the creator from the market's bot account. Together with payoutTotalMicro it adds up
+            to everything that went into the market, which is the funding plus what traders paid.
+        settledAt:
+          type: string
+          format: date-time
+    WithdrawalRefundedData:
+      type: object
+      additionalProperties: false
+      required:
+        - withdrawalId
+        - userId
+        - amount
+        - refundedAt
+      properties:
+        withdrawalId:
+          type: string
+          format: uuid
+        userId:
+          type: string
+        amount:
+          $ref: '#/components/schemas/Amount'
+        refundedAt:
+          type: string
+          format: date-time
+    TradeExecutedEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.trading.TradeExecuted.v1
+            subject:
+              pattern: '^market/'
+            data:
+              $ref: '#/components/schemas/TradeExecutedData'
+    MarketFundedEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.trading.MarketFunded.v1
+            subject:
+              pattern: '^market/'
+            data:
+              $ref: '#/components/schemas/MarketFundedData'
+    MarketSettledEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.trading.MarketSettled.v1
+            subject:
+              pattern: '^market/'
+            data:
+              $ref: '#/components/schemas/MarketSettledData'
+    WithdrawalRefundedEvent:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventEnvelope'
+        - type: object
+          properties:
+            type:
+              const: si.chance.trading.WithdrawalRefunded.v1
+            subject:
+              pattern: '^withdrawal/'
+            data:
+              $ref: '#/components/schemas/WithdrawalRefundedData'
+    ConsumedEvent:
+      type: object
+      description: |
+        The part of a consumed event that trading uses. The full schema is in the publisher's contract. It covers the
+        envelope below and the data fields named in src/domain/consumed.ts and src/domain/tenant.ts. Unknown fields are ignored. A malformed
+        event is logged and acknowledged. When `data.tenantId` is present it must equal `tenantid`.
+      required:
+        - specversion
+        - id
+        - type
+        - tenantid
+      properties:
+        specversion:
+          type: string
+          const: '1.0'
+        id:
+          type: string
+          format: uuid
+          description: The key the inbox deduplicates on.
+        type:
+          type: string
+          enum:
+            - si.chance.tenants.TenantCreated.v1
+            - si.chance.tenants.TenantSuspended.v1
+            - si.chance.tenants.TenantReactivated.v1
+            - si.chance.markets.MarketOpened.v1
+            - si.chance.markets.MarketClosed.v1
+            - si.chance.markets.MarketResolved.v1
+            - si.chance.payments.DepositSucceeded.v1
+            - si.chance.payments.WithdrawalFailed.v1
+        tenantid:
+          type: string
+          format: uuid
+        correlationid:
+          type: string
+        data:
+          type: object

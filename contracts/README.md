@@ -8,19 +8,24 @@ code and the copies.
 |---|---|
 | `outgoing/trading-bot.openapi.yaml` | What the bot expects of trading's internal API: list open markets, read its book, replace its offers. A subset of trading's `contracts/internal.openapi.yaml` |
 | `external/trading-internal.openapi.yaml` | Copy of trading's `contracts/internal.openapi.yaml` |
+| `asyncapi.yaml` | The events the bot reads from markets and trading, and what it takes from each |
+| `external/markets-asyncapi.yaml` | Copy of markets' `contracts/asyncapi.yaml` |
+| `external/trading-asyncapi.yaml` | Copy of trading's `contracts/asyncapi.yaml` |
 
 ## The copies
 
 Every service has its own repository, so the files of other services are copied here without changes, and the tests
 read the copies, never the network. The hash test always runs: it compares each copy with the hash below. A second test
 compares each copy with the file in the sibling repository and runs only where that repository sits next to this one;
-built alone (as the pipeline does) it is skipped, so a change at trading is not noticed there until somebody copies it.
-When trading changes a contract, copy the new file over the old one, update its hash below and run the tests. A failing
+built alone (as the pipeline does) it is skipped, so a change in the other repository is not noticed here until somebody copies it.
+When markets or trading changes a contract, copy the new file over the old one, update its hash below and run the tests. A failing
 contract test is what the copy is for.
 
 | Copy | Origin | SHA-256 |
 |---|---|---|
-| `external/trading-internal.openapi.yaml` | trading `contracts/internal.openapi.yaml` | `ce87a638b48fd7e044c38e7039d0eee1d8de90411f979263439fe4e768c67403` |
+| `external/markets-asyncapi.yaml` | markets `contracts/asyncapi.yaml` | `07753f97026950180d1d550356678ab8c8070851bebe0cf7fb42706ac8473a72` |
+| `external/trading-asyncapi.yaml` | trading `contracts/asyncapi.yaml` | `0bc3c403ab4400f7b52f633148aa88c22047d52c687a0a5c5362970759d63e7e` |
+| `external/trading-internal.openapi.yaml` | trading `contracts/internal.openapi.yaml` | `2273cf60d275449cd8ddd5ddb9a669e3f222eada827bfbecdcff496cb287d8bb` |
 
 ## What the contract tests check
 
@@ -29,3 +34,5 @@ contract test is what the copy is for.
 - The trading client reads every body the copy's schemas allow, and every request it sends is valid against them (the PUT
   body allows no other field).
 - Every offer list the pricing returns is valid against the `Offer` schema.
+- Each event in `asyncapi.yaml` has the subject its publisher writes to and an example that is valid against the
+  publisher's schema; `readMarketNotice` reads it, and skips it without any attribute the file requires.
