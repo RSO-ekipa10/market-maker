@@ -10,8 +10,8 @@ without a database. It offers YES and NO shares in every open market and prices 
 - A market closes or is resolved: nothing to do, trading cancels the offers itself.
 - Every `RECHECK_INTERVAL_MS`, and at start, it goes over all open markets, so a missed event costs a delay and no more.
 
-It also has the health probes, structured logs, a graceful shutdown and a runtime file that changes some settings while
-it runs.
+It also has the health probes, request metrics on a port of their own, structured logs, a graceful shutdown and a runtime
+file that changes some settings while it runs.
 
 ## Events
 
@@ -57,6 +57,7 @@ restart; a variable that is set in the environment keeps its value, whatever the
 |---|---|---|---|
 | `APP_ENV` | `production` | no | Name of the environment: lowercase letters, digits and dashes. `local` may leave out the settings for NATS, trading and Keycloak; any other name requires them |
 | `PORT` | `8080` | no | HTTP port of the health probes |
+| `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics`, 1 to 65535, never the same as `PORT` (see "Metrics") |
 | `LOG_LEVEL` | `info` | no | **runtime.** `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 | `QUOTING_ENABLED` | `true` | no | **runtime.** The kill switch: `false` stops every call to trading. The offers already resting stay and keep filling; it does not withdraw them |
 | `SPREAD_MICRO` | `20000` | no | **runtime.** The spread in microcredits per share, 20 000 to 200 000; each side's cheapest offer sits half of it above the reference price. The minimum keeps every level at or above the curve |
@@ -122,6 +123,23 @@ again and undoes a change made in the cluster. A lasting change goes into `helm/
 `broker` is `connected` while both consumers are consuming, `disconnected` otherwise (also while a stream is missing) and
 `not_configured` without `NATS_URL`. It is reported and never turned into a `503`, so a broker restart cannot stall a rollout. Any other path
 is a `404` problem (`application/problem+json`).
+
+## Metrics
+
+`GET /metrics` answers in the Prometheus text format on `METRICS_PORT` (9464), a listener of its own that answers `404`
+to every other path. The probes' port never serves it.
+[`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts) is the same module in every Node service of the
+platform (prom-client 15).
+
+| Series | Type | Labels |
+|---|---|---|
+| `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
+| `http_request_duration_seconds` | histogram, prom-client's default buckets | `method`, `route`, `status_code` |
+| `process_*`, `nodejs_*` | prom-client's default process metrics | |
+
+- The bot's HTTP surface is the three probes, so the request series count the probes (`route` is `/health/ready` and so
+  on) and the `404` of any other path (`route` is `unmatched`; a raw URL never becomes a label value).
+- `tenant` is always `none`: the bot verifies no token, and it never takes a tenant from a header or a body.
 
 ## Pricing
 
@@ -202,7 +220,7 @@ On SIGTERM or SIGINT:
 1. **Drain.** `GET /health/ready` answers `503` from this moment; the service keeps working for `SHUTDOWN_DELAY_MS`.
 2. **Stop** both consumers (the message in hand is finished and settled), the periodic check (a run in progress ends after
    the market it is quoting), then the runtime-file watcher.
-3. **Close** the HTTP server and exit with `0`. If stopping and closing take more than 10 seconds after the delay, the
+3. **Close** the HTTP server, then the metrics listener, and exit with `0`. If stopping and closing take more than 10 seconds after the delay, the
    process exits with `1`.
 
 A second signal changes nothing.
@@ -284,7 +302,7 @@ The chart is checked the way the pipeline checks it: `helm lint helm -f helm/val
 |---|---|---|
 | `src/domain` | Units, the book, the offers, the pricing, the reading of an event; no I/O | nothing outside the domain |
 | `src/usecases` | The quote run, the periodic check, the reaction to an event; the ports (interfaces) and the errors they throw | the domain |
-| `src/adapters` | The NATS consumers and message handlers, the trading client with its token provider, the periodic-check scheduler, the clock and delay, the runtime-file watcher, an in-memory trading client for local runs and tests | use cases and domain |
+| `src/adapters` | The NATS consumers and message handlers, the trading client with its token provider, the periodic-check scheduler, the clock and delay, the metrics, the runtime-file watcher, an in-memory trading client for local runs and tests | use cases and domain |
 | `src/web` | The health routes | use cases |
 | `src/main.ts` | Composition root: builds and starts the consumers and the periodic check | everything |
 | `src/config.ts`, `src/shutdown.ts`, `src/logger.ts` | Typed configuration, the shutdown sequence (its steps are passed in, so it is tested with fake timers), the structured logger (credentials redacted) | the logger port |

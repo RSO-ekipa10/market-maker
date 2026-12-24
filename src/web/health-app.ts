@@ -4,7 +4,7 @@ import type { FastifyBaseLogger, FastifyError, FastifyInstance, FastifyReply, Fa
 import type { Logger } from "pino";
 
 // Only the three Kubernetes probes are served; nothing routes user traffic to the bot, so there is no authentication
-// and every other path gets a 404 problem.
+// and every other path gets a 404 problem. GET /metrics is not here: it has a listener of its own.
 
 export type BrokerState = "connected" | "disconnected" | "not_configured";
 
@@ -18,6 +18,8 @@ export interface HealthChecks {
 export interface HealthAppDeps {
   logger: Logger;
   checks: HealthChecks;
+  /** Records the request metrics; without it none are recorded. */
+  metrics?: { attach(app: FastifyInstance): void };
 }
 
 export const PROBLEM_CONTENT_TYPE = "application/problem+json";
@@ -50,7 +52,7 @@ const isClientError = (status: unknown): status is number => typeof status === "
  *   but never fails the probe, so a broker restart cannot stall a rollout or the smoke test.
  * - `/health/live`: up while the process answers; it checks nothing, so no outage elsewhere restarts the Pod.
  */
-export function buildHealthApp({ logger, checks }: HealthAppDeps): FastifyInstance {
+export function buildHealthApp({ logger, checks, metrics }: HealthAppDeps): FastifyInstance {
   // Typed as Fastify's base logger so the returned instance has the plain FastifyInstance type.
   const requestLogger: FastifyBaseLogger = logger;
   const app: FastifyInstance = Fastify({
@@ -62,6 +64,8 @@ export function buildHealthApp({ logger, checks }: HealthAppDeps): FastifyInstan
       reject(request, reply, status, "bad_request", "The request URL is invalid");
     },
   });
+
+  metrics?.attach(app);
 
   // Kubelet polls every few seconds, so successful probes stay out of the log.
   const quiet = { logLevel: "warn" } as const;
