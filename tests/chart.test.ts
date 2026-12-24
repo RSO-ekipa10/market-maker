@@ -14,6 +14,7 @@ interface Schema {
     image: { additionalProperties: boolean; properties: { digest: { pattern: string } } };
     replicaCount: { const: number };
     env: { additionalProperties: boolean; properties: Record<string, unknown> };
+    podAnnotations: { propertyNames: { not: { pattern: string } } };
     runtime: { additionalProperties: boolean; properties: Record<string, { pattern?: string; enum?: string[] }> };
   };
   required: string[];
@@ -99,6 +100,35 @@ describe("the runtime file", () => {
   });
 });
 
+// Without any one of these the chart still renders, and Prometheus silently scrapes nothing.
+describe("the metrics port", () => {
+  const values = parse(read("helm/values.yaml")) as { service: { port: number }; metrics: { port: number }; networkPolicy: { metrics: { namespace: string } } };
+  const deployment = read("helm/templates/deployment.yaml");
+  const configmap = read("helm/templates/configmap.yaml");
+
+  it("is the bot's default, apart from the probes' port, and one value for the container, the annotations and the bot", () => {
+    expect(values.metrics.port).toBe(loadConfig({ APP_ENV: "local" }).metricsPort);
+    expect(values.service.port).not.toBe(values.metrics.port);
+    expect(deployment).toContain("{name: metrics, containerPort: {{ .Values.metrics.port }}, protocol: TCP}");
+    expect(deployment).toMatch(/prometheus\.io\/scrape: "true"\s+prometheus\.io\/port: \{\{ quote \.Values\.metrics\.port \}\}\s+prometheus\.io\/path: \/metrics\s/);
+    expect(configmap).toContain('"METRICS_PORT" (toString .Values.metrics.port)');
+  });
+
+  it("cannot be set a second time or to the probes' port", () => {
+    expect(configmap).toMatch(/if eq \(int \.Values\.metrics\.port\) \(int \.Values\.service\.port\) \}\}\s+\{\{- fail /);
+    expect(Object.keys(schema.properties.env.properties)).not.toContain("METRICS_PORT");
+    expect(new RegExp(schema.properties.podAnnotations.propertyNames.not.pattern).test("prometheus.io/port")).toBe(true);
+  });
+
+  it("is open in the network policy to the namespace monitoring, and stays out of the Service", () => {
+    expect(values.networkPolicy.metrics.namespace).toBe("monitoring");
+    expect(read("helm/templates/networkpolicy.yaml")).toMatch(
+      /- from:\s+- namespaceSelector:\s+matchLabels:\s+kubernetes\.io\/metadata\.name: \{\{ quote \.Values\.networkPolicy\.metrics\.namespace \}\}\s+ports:\s+- \{port: metrics, protocol: TCP\}/,
+    );
+    expect(read("helm/templates/service.yaml")).not.toContain("metrics");
+  });
+});
+
 describe("the network policy", () => {
   interface Values {
     env: Record<string, string>;
@@ -119,6 +149,6 @@ describe("the network policy", () => {
   it("refuses a destination without labels, which would open the port to every Pod", () => {
     const validate = new Ajv({ strict: false, validateSchema: false }).compile(JSON.parse(read("helm/values.schema.json")) as object);
     expect(validate(values)).toBe(true);
-    expect(validate({ ...values, networkPolicy: { enabled: true, egress: { ...values.networkPolicy.egress, trading: { podLabels: {} } } } })).toBe(false);
+    expect(validate({ ...values, networkPolicy: { ...values.networkPolicy, enabled: true, egress: { ...values.networkPolicy.egress, trading: { podLabels: {} } } } })).toBe(false);
   });
 });

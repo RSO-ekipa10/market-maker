@@ -12,12 +12,16 @@ image:
   # "sha256:" and 64 hex digits. When set, the image is pulled by digest and the tag is only for humans.
   digest: ""
 
-# The probes are the only endpoint. The Service is there for the smoke test of the release.
+# The port of the probes. The Service is there for the smoke test of the release.
 service: {port: 8080}
+
+# GET /metrics, on a port that is never service.port and that the Service does not expose: Prometheus finds it on the Pod
+# by the scrape annotations.
+metrics: {port: 9464}
 
 # Startup settings that are not secret; they become a ConfigMap, all as strings. The environment is read once at start,
 # so a change restarts the Pod. README.md describes each key, the schema bounds it like src/config.ts does. PORT,
-# TRADING_URL and RUNTIME_CONFIG_FILE are rendered by the chart, so the schema refuses them here.
+# METRICS_PORT, TRADING_URL and RUNTIME_CONFIG_FILE are rendered by the chart, so the schema refuses them here.
 env:
   APP_ENV: production
   KEYCLOAK_REALM: chance
@@ -65,7 +69,8 @@ runtime:
 # renders without it; the service then refuses to start and names the missing setting.
 existingSecret: market-maker-env
 
-# Extra Pod annotations. The pipeline adds checksum/app-env, which restarts the Pod when the Secret changes.
+# Extra Pod annotations. The pipeline adds checksum/app-env, which restarts the Pod when the Secret changes. The
+# prometheus.io/* ones are the chart's own, from metrics.port, and are refused here.
 podAnnotations: {}
 
 resources:
@@ -79,12 +84,15 @@ probes:
   readiness: {path: /health/ready, periodSeconds: 10, timeoutSeconds: 4, failureThreshold: 3}
   liveness: {path: /health/live, periodSeconds: 10, timeoutSeconds: 1, failureThreshold: 3}
 
-# Admits only the smoke test Pod of this release to the bot's port, and lets the bot reach only trading's internal port
-# (trading.port above), NATS, the identity provider and DNS. Needs a network policy engine in the cluster; without one it
+# Admits only the smoke test Pod of this release to the bot's port and only the monitoring namespace to the metrics
+# port, and lets the bot reach only trading's internal port (trading.port above), NATS, the identity provider and DNS. Needs a network policy engine in the cluster; without one it
 # has no effect. The destinations are Pods of the release's own namespace, picked by the labels below: a label that
 # matches nothing cuts the bot off from that service. Off here, on in values-prod.yaml.
 networkPolicy:
   enabled: false
+  # Where Prometheus runs: every Pod of this namespace may reach the metrics port.
+  metrics:
+    namespace: monitoring
   egress:
     trading:
       podLabels: {app.kubernetes.io/name: trading}

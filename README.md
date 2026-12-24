@@ -149,6 +149,11 @@ platform (prom-client 15).
   bot checks them against the same rules first, so it should stay at 0. A list the bot itself held back is a `refused`
   run, not a refused `PUT`.
 
+In the chart the port is `metrics.port`: it becomes `METRICS_PORT`, the container port `metrics` and the Pod
+annotations `prometheus.io/scrape`, `prometheus.io/port` and `prometheus.io/path`. The Service does not expose it, and
+rendering fails when it equals `service.port`. With `networkPolicy.enabled`, the port admits the namespace
+`networkPolicy.metrics.namespace` (`monitoring`).
+
 ## Pricing
 
 The offers come from a constant-product curve, defined in ADR-057. The code is pure and has no I/O: the functions of
@@ -253,6 +258,7 @@ npm ci
 npm run build
 APP_ENV=local npm start          # an in-memory trading with one open demo market, no NATS: only the periodic check quotes
 curl http://localhost:8080/health/ready
+curl http://localhost:9464/metrics
 ```
 
 In local mode the demo market (5000 credits at 0.60, closing in 30 days) is quoted on start and every
@@ -329,7 +335,7 @@ dependencies and runs as a non-root user on a read-only file system.
 The chart (`helm`) creates a Deployment (one Pod, `Recreate`), a Service, the environment ConfigMap, the runtime
 ConfigMap, a `helm test` smoke test and, when `networkPolicy.enabled` is set (the prod values set it), a NetworkPolicy.
 The Service exists only so the smoke test can reach `GET /health/ready` by name; nothing else routes to the bot. The
-NetworkPolicy admits that smoke test Pod to the HTTP port and lets the bot reach only trading's internal port, NATS, the
+NetworkPolicy admits that smoke test Pod to the HTTP port and the monitoring namespace to the metrics port, and lets the bot reach only trading's internal port, NATS, the
 identity provider and DNS; it picks them by the Pod labels in `networkPolicy.egress` and needs a network policy engine in
 the cluster. The runtime ConfigMap is mounted as a directory, and a change to it does not
 restart the Pod. The optional Secret `market-maker-env` (`MARKET_MAKER_CLIENT_SECRET`) is created by the pipeline from

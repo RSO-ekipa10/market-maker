@@ -1,7 +1,7 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $egress := .Values.networkPolicy.egress }}
-# The only paths of the bot. In: the smoke test Pod of this release to the HTTP port; nothing else calls the bot, and the
-# kubelet's probes come from the node. Out: trading's internal port, NATS, the identity provider (for the service token)
+# The only paths of the bot. In: the smoke test Pod of this release to the HTTP port and the namespace of Prometheus to
+# the metrics port; nothing else calls the bot, and the kubelet's probes come from the node. Out: trading's internal port, NATS, the identity provider (for the service token)
 # and DNS. The smoke test Pod carries the same selector labels but has to reach the Service, so the policy leaves it out.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -22,6 +22,13 @@ spec:
             matchLabels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/component: smoke-test}
       ports:
         - {port: http, protocol: TCP}
+    # Any Pod of that namespace: the scraper's labels differ from one Prometheus chart to the next.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ quote .Values.networkPolicy.metrics.namespace }}
+      ports:
+        - {port: metrics, protocol: TCP}
   egress:
     - to:
         - podSelector: {matchLabels: {{ toJson $egress.trading.podLabels }}}

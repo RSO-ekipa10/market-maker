@@ -14,6 +14,9 @@ spec:
         # The settings are read at startup only, so a changed ConfigMap has to restart the Pod. The runtime ConfigMap is
         # left out of the sum on purpose: the service re-reads its file.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ quote .Values.metrics.port }}
+        prometheus.io/path: /metrics
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -36,6 +39,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
             - {name: http, containerPort: {{ .Values.service.port }}, protocol: TCP}
+            - {name: metrics, containerPort: {{ .Values.metrics.port }}, protocol: TCP}
           {{- range $probe, $kind := dict "startup" "startupProbe" "readiness" "readinessProbe" "liveness" "livenessProbe" }}
           {{ $kind }}: {{- include "market-maker.probe" (get $.Values.probes $probe) | nindent 12 }}
           {{- end }}

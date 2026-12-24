@@ -3,7 +3,7 @@
   "title": "market-maker chart values",
   "type": "object",
   "additionalProperties": false,
-  "required": ["replicaCount", "image", "service", "env", "runtime", "trading", "existingSecret", "resources", "probes", "networkPolicy", "smokeTest"],
+  "required": ["replicaCount", "image", "service", "metrics", "env", "runtime", "trading", "existingSecret", "resources", "probes", "networkPolicy", "smokeTest"],
   "definitions": {
     "labels": {
       "type": "object",
@@ -53,9 +53,16 @@
       "additionalProperties": false
     },
     "service": { "type": "object", "properties": { "port": { "type": "integer", "minimum": 1, "maximum": 65535 } }, "required": ["port"], "additionalProperties": false },
+    "metrics": {
+      "type": "object",
+      "description": "The port of GET /metrics; the templates refuse the value of service.port.",
+      "additionalProperties": false,
+      "required": ["port"],
+      "properties": { "port": { "type": "integer", "minimum": 1, "maximum": 65535 } }
+    },
     "env": {
       "type": "object",
-      "description": "Startup settings that are not secret, limited like src/config.ts limits them. Other keys are refused; PORT, TRADING_URL and RUNTIME_CONFIG_FILE are rendered by the chart, and the client secret belongs in the Secret named by existingSecret.",
+      "description": "Startup settings that are not secret, limited like src/config.ts limits them. Other keys are refused; PORT, METRICS_PORT, TRADING_URL and RUNTIME_CONFIG_FILE are rendered by the chart, and the client secret belongs in the Secret named by existingSecret.",
       "additionalProperties": false,
       "properties": {
         "APP_ENV": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "not": { "enum": ["local"] }, "description": "Lowercase letters, digits and dashes, and not local." },
@@ -96,6 +103,8 @@
     "existingSecret": { "type": "string", "minLength": 1 },
     "podAnnotations": {
       "type": "object",
+      "description": "Extra Pod annotations. The prometheus.io/* ones come from metrics.port; a second copy here would be a duplicate key.",
+      "propertyNames": { "not": { "pattern": "^prometheus\\.io/" } },
       "additionalProperties": { "type": "string" }
     },
     "resources": { "type": "object" },
@@ -112,9 +121,15 @@
     "networkPolicy": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "egress"],
+      "required": ["enabled", "metrics", "egress"],
       "properties": {
         "enabled": { "type": "boolean" },
+        "metrics": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["namespace"],
+          "properties": { "namespace": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" } }
+        },
         "egress": {
           "type": "object",
           "additionalProperties": false,
