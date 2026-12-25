@@ -172,8 +172,8 @@ side's price, rounded up to the grid, and each next level is a step dearer. A le
 that side's price moves across its step (rounded down), and a side never offers more than its pool. A level above 0.99
 is dropped, never clamped.
 
-**Example.** 5000 credits at 0.50 with a spread of 0.02 and 3 levels give YES and NO at 0.51, 0.52 and 0.53, about 200
-shares on each level.
+**Example.** 5000 credits at 0.50 with a spread of 0.02 and 5 levels give YES and NO at 0.51 to 0.55, about 200 shares on
+each level.
 
 **The spread has a floor of 0.02.** Half the spread is then at least one step, so every level costs at least what the
 curve asks at the top of its step. Whatever is bought before the next quote, `y x n` stays at or above its value at that
@@ -186,7 +186,10 @@ has no YES offers and one at 0.98 has a single YES level (mirrored at 0.01 and 0
 
 **How many levels.** `levels` (1 to 10) is an upper bound. Every book carries trading's current limit per side,
 `maxOffersPerSide`, and the bot quotes the smaller of the two, cheapest levels first, so a list is never refused for
-having too many offers.
+having too many offers. Together the levels are all that a side sells before the next quote. At 0.50 a market of
+1000 credits offers about 63 credits per side with 3 levels, 107 with 5 and 227 with 10. The bot's default is 3; the
+chart sets 5, so that an order of 100 credits goes through. More levels do not make the first shares dearer, but let one
+order move the price further.
 
 **Units (ADR-055).** Credits and shares are integers in micro-units, prices are microcredits per share on the 0.01 grid
 (10 000 to 990 000), and a pair is 1 microcredit. Products and square roots use `BigInt`, so no floating point touches a

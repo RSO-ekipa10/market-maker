@@ -54,8 +54,8 @@ runtime:
   # price. The minimum, 20000, is two price steps and keeps every level on or above the pricing curve (ADR-057).
   SPREAD_MICRO: "20000"
   # Price levels per side, at most. The bot quotes the smaller of this and the limit in trading's book (its
-  # MAX_OFFERS_PER_SIDE; 10 is the default).
-  LEVELS: "3"
+  # MAX_OFFERS_PER_SIDE; 10 is the default). Fewer than five cannot fill an order of 100 credits in a market of 1000.
+  LEVELS: "5"
   # The kill switch: "false" stops every call to trading, and the offers already resting stay and keep filling. A wrong or
   # empty value stops quoting as well.
   QUOTING_ENABLED: "true"

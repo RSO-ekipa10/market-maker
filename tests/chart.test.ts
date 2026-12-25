@@ -3,6 +3,7 @@ import { Ajv } from "ajv";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 import { RUNTIME_KEYS, loadConfig } from "../src/config.js";
+import { computeOffers } from "../src/domain/pricing.js";
 
 // Text checks on the chart files: helm lint and kubeconform pass without any of this, so nothing else would notice a
 // dropped digest or a loosened schema.
@@ -81,6 +82,18 @@ describe("the runtime file", () => {
     expect(["4999", "600001", "0500", "1e4", ""].some((value) => accepts(RECHECK_INTERVAL_MS!, value))).toBe(false);
     expect(QUOTING_ENABLED!.enum).toEqual(["true", "false"]);
     expect(LOG_LEVEL!.enum).toContain("info");
+  });
+
+  it("quotes enough levels that an order of 100 credits fits a market of 1000 at 0.50", () => {
+    const market = { holdings: { balanceMicro: 0, yesMicro: 1_000_000_000, noMicro: 1_000_000_000 }, fundingMicro: 1_000_000_000, startingPriceMicro: 500_000, maxOffersPerSide: 10 };
+    for (const file of ["values.yaml", "values-prod.yaml"]) {
+      const { SPREAD_MICRO, LEVELS } = (parse(read(`helm/${file}`)) as typeof values).runtime;
+      const offers = computeOffers(market, { spreadMicro: Number(SPREAD_MICRO), levels: Number(LEVELS) });
+      for (const side of ["YES", "NO"]) {
+        const credits = offers.filter((offer) => offer.side === side).reduce((sum, offer) => sum + (offer.priceMicro / 1e6) * (offer.sharesMicro / 1e6), 0);
+        expect(credits, `${file}, ${side}`).toBeGreaterThanOrEqual(100);
+      }
+    }
   });
 
   it("keeps RUNTIME_CONFIG_FILE out of env, because the chart renders it from the mount", () => {
