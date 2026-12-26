@@ -14,6 +14,10 @@ const PROBES = ["/health/startup", "/health/ready", "/health/live"] as const;
 class StubChecks implements HealthChecks {
   broker: BrokerState = "connected";
   draining = false;
+  refused: string[] = [];
+  untried: string[] = [];
+  readonly untriedConsumers = (): string[] => this.untried;
+  readonly refusedConsumers = (): string[] => this.refused;
   readonly brokerState = vi.fn((): BrokerState => this.broker);
   readonly isDraining = vi.fn((): boolean => this.draining);
 }
@@ -79,6 +83,29 @@ describe("readiness probe", () => {
       seen.push((await get("/health/ready")).json<{ broker: string }>().broker);
     }
     expect(seen).toEqual(["connected", "disconnected", "connected"]);
+  });
+
+  it("is a 503 problem while the broker refuses a consumer, by its stream, and liveness stays up", async () => {
+    const { checks, get } = setup();
+    checks.refused = ["MARKETS", "TRADING"];
+
+    const response = await get("/health/ready");
+
+    expectProblem(response, 503);
+    expect(response.json()).toMatchObject({ code: "not_ready", detail: "The broker refuses the consumers of MARKETS, TRADING" });
+    expect((await get("/health/live")).statusCode).toBe(200);
+  });
+
+  it("is a 503 problem until the first attempt of every consumer has ended", async () => {
+    const { checks, get } = setup();
+    checks.untried = ["TRADING"];
+
+    const response = await get("/health/ready");
+
+    expectProblem(response, 503);
+    expect(response.json()).toMatchObject({ code: "not_ready", detail: "The consumers of TRADING have not been tried yet" });
+    checks.untried = [];
+    expect((await get("/health/ready")).statusCode).toBe(200);
   });
 
   it("turns into a 503 problem once draining, and leaves the broker alone", async () => {

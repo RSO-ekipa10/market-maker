@@ -46,6 +46,29 @@ export function registerShutdownSignals(
   }
 }
 
+/** What a process gives the signals to, while the listeners may still be taken away again. */
+export interface StartingSignalSource {
+  on(signal: SignalName, listener: () => void): unknown;
+  off(signal: SignalName, listener: () => void): unknown;
+}
+
+/**
+ * Until there is a shutdown to run: a signal ends the process at once. Node is process 1 in the container, and the kernel
+ * drops a signal that process 1 has no listener for, so a stop during a long start lasted until the SIGKILL. Returns
+ * what takes the listeners away again.
+ */
+export function exitWhileStarting(source: StartingSignalSource, logger: Logger, exit: (code: number) => void): () => void {
+  const stop = (signal: string): void => {
+    logger.info({ signal }, "Stopped before the start was over");
+    exit(0);
+  };
+  const listeners = SIGNALS.map((signal) => ({ signal, listener: () => stop(signal) }));
+  for (const { signal, listener } of listeners) source.on(signal, listener);
+  return () => {
+    for (const { signal, listener } of listeners) source.off(signal, listener);
+  };
+}
+
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**

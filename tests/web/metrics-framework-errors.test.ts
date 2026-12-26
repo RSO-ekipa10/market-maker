@@ -12,7 +12,7 @@ afterEach(async () => {
 describe("an answer given before any route matches", () => {
   it("is counted and timed as unmatched and of no tenant: a broken percent-encoding", async () => {
     const metrics = createMetrics({ tenantOf: () => null });
-    const checks = { brokerState: () => "connected" as const, isDraining: () => false };
+    const checks = { brokerState: () => "connected" as const, untriedConsumers: () => [], refusedConsumers: () => [], isDraining: () => false };
     const app = buildHealthApp({ logger: pino({ level: "silent" }), checks, metrics });
     started.push(app);
 

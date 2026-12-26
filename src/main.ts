@@ -11,7 +11,7 @@ import { TradingHttpClient } from "./adapters/trading/trading-http-client.js";
 import { ConfigError, keycloakTokenUrl, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./config.js";
 import type { Config } from "./config.js";
 import { createLogger } from "./logger.js";
-import { createShutdown, registerShutdownSignals } from "./shutdown.js";
+import { createShutdown, exitWhileStarting, registerShutdownSignals } from "./shutdown.js";
 import type { Logger, TradingClient } from "./usecases/ports.js";
 import type { ReactToMarketEventUseCase } from "./usecases/use-cases.js";
 import { QuoteMarket } from "./usecases/quote-market.js";
@@ -68,6 +68,7 @@ async function start(): Promise<void> {
   const startedAt = systemClock.now();
   const config = readConfig();
   const log = createLogger(config.logLevel);
+  const started = exitWhileStarting(process, log, (code) => process.exit(code));
   log.info({ appEnv: config.appEnv }, "Starting market-maker");
 
   const startup = runtimeSettingsOf(config);
@@ -109,6 +110,8 @@ async function start(): Promise<void> {
         if (consumers.length === 0) return "not_configured";
         return consumers.every((consumer) => consumer.isConsuming()) ? "connected" : "disconnected";
       },
+      untriedConsumers: () => consumers.filter((consumer) => consumer.untried()).map((consumer) => consumer.stream),
+      refusedConsumers: () => consumers.filter((consumer) => consumer.refused()).map((consumer) => consumer.stream),
       isDraining: () => draining,
     },
   });
@@ -138,6 +141,7 @@ async function start(): Promise<void> {
     { logger: log, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
   );
   registerShutdownSignals(shutdown);
+  started();
 }
 
 start().catch((error: unknown) => {

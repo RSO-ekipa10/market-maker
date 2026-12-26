@@ -44,6 +44,10 @@ export interface JetStreamConsumerOptions {
 
 const apiCodeOf = (error: unknown): number | null => (error instanceof JetStreamApiError ? error.apiError().err_code : null);
 
+/** The broker is there and does not take what this version asks for. With a 5xx it is only busy or still starting. */
+const isRefusal = (error: unknown): boolean =>
+  error instanceof JetStreamApiError && error.apiError().err_code !== JetStreamApiCodes.StreamNotFound && error.apiError().code < 500;
+
 /**
  * A durable pull consumer of a stream of another service, created or brought to these settings on every connect. A new
  * one starts at the events published from then on: what came before is covered by the check of all open markets. An
@@ -61,8 +65,26 @@ export class JetStreamConsumer {
   private wakeUp: (() => void) | null = null;
   /** Between a "disconnect" and a "reconnect" of the connection; the client reconnects by itself. */
   private linkDown = false;
+  private outcome: "read" | "refused" | "failed" | null = null;
 
   constructor(private readonly options: JetStreamConsumerOptions) {}
+
+  get stream(): string {
+    return this.options.spec.stream;
+  }
+
+  /** Whether the first attempt to read has yet to end: until then nobody knows that the broker does not refuse it. */
+  untried(): boolean {
+    return this.outcome === null;
+  }
+
+  /**
+   * Whether the broker has refused it since the start and it has not read once: a fault of this version, which must not
+   * pass for one that works. Once it has read, this stays false, whatever comes later.
+   */
+  refused(): boolean {
+    return this.outcome === "refused";
+  }
 
   /** Returns at once and never throws. */
   start(): void {
@@ -96,10 +118,13 @@ export class JetStreamConsumer {
       try {
         await this.consumeOnce(() => {
           failures = 0;
+          this.outcome = "read";
         });
         if (!this.stopping) logger.warn(fields, `The ${spec.stream} consumer ended; trying again`);
       } catch (error) {
         failures += 1;
+        if (isRefusal(error) && this.outcome !== "read") this.outcome = "refused";
+        else this.outcome ??= "failed";
         const what = apiCodeOf(error) === JetStreamApiCodes.StreamNotFound ? `The ${spec.stream} stream does not exist yet` : `The ${spec.stream} consumer failed`;
         logger.warn({ ...fields, attempt: failures, err: error }, `${what}; trying again`);
       }
