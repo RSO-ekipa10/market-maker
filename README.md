@@ -47,7 +47,7 @@ a warning, tries again every 5 s and quotes through the periodic check meanwhile
 
 ## Configuration
 
-Settings are environment variables. The service refuses to start, with one message that names every problem, when a
+Settings are environment variables, and secrets may come from files (`SECRETS_DIR`). The service refuses to start, with one message that names every problem, when a
 value is invalid, and never prints a value. The source of truth is [`src/config.ts`](src/config.ts) with
 [`tests/config.test.ts`](tests/config.test.ts). Defaults come first, then the runtime file, then the environment, which
 always wins (ADR-037). The rows marked **runtime** can also be set in the runtime file and then change without a
@@ -55,6 +55,7 @@ restart; a variable that is set in the environment keeps its value, whatever the
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
+| `SECRETS_DIR` | none | no | The folder of the mounted Secret, one file per setting, the file's name the variable's. A file wins over the environment; the files are read once, at start |
 | `APP_ENV` | `production` | no | Name of the environment: lowercase letters, digits and dashes. `local` may leave out the settings for NATS, trading and Keycloak; any other name requires them |
 | `PORT` | `8080` | no | HTTP port of the health probes |
 | `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics`, 1 to 65535, never the same as `PORT` (see "Metrics") |
@@ -315,7 +316,7 @@ The chart is checked the way the pipeline checks it: `helm lint helm -f helm/val
 | `src/adapters` | The NATS consumers and message handlers, the trading client with its token provider, the periodic-check scheduler, the clock and delay, the request and quote-run metrics, the runtime-file watcher, an in-memory trading client for local runs and tests | use cases and domain |
 | `src/web` | The health routes | use cases |
 | `src/main.ts` | Composition root: builds and starts the consumers and the periodic check | everything |
-| `src/config.ts`, `src/shutdown.ts`, `src/logger.ts` | Typed configuration, the shutdown sequence (its steps are passed in, so it is tested with fake timers), the structured logger (credentials redacted) | the logger port |
+| `src/config.ts`, `src/secret-files.ts`, `src/shutdown.ts`, `src/logger.ts` | Typed configuration, the secret files, the shutdown sequence (its steps are passed in, so it is tested with fake timers), the structured logger (credentials redacted) | the logger port |
 | `contracts` | The consumed events, the outgoing contract to trading and unchanged copies of the files of markets and trading | |
 | `helm` | Chart with dev and prod values, a watched runtime ConfigMap and a `helm test` smoke test | |
 
@@ -339,7 +340,11 @@ identity provider and DNS; it picks them by the Pod labels in `networkPolicy.egr
 the cluster. The runtime ConfigMap is mounted as a directory, and a change to it does not
 restart the Pod. The optional Secret `market-maker-env` (`MARKET_MAKER_CLIENT_SECRET`) is created by `deployments` from
 the organization secret `MARKET_MAKER_ENV` and is never part of the chart; the release names the image by tag and
-digest.
+digest. The chart mounts the Secret read-only at `/run/secrets/app` and sets `SECRETS_DIR` to that folder, so the client
+secret is not in the process environment, where child processes, `kubectl describe` or a dump would show it. The files
+are read at start only; after a change of the Secret the Pod has to restart. A runtime key placed in the Secret is
+only the value at start: where the runtime file sets it too, the file wins. To see which keys the Pod has (names only,
+never the content): `kubectl exec -n prod deploy/market-maker -- ls /run/secrets/app`.
 
 ## Follow-ups
 

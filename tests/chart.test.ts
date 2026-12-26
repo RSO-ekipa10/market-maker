@@ -113,6 +113,26 @@ describe("the runtime file", () => {
   });
 });
 
+// Without any one of these the chart still renders, and the secret is back in the environment or cannot be read.
+describe("the Secret as files", () => {
+  const deployment = read("helm/templates/deployment.yaml");
+
+  it("is no part of the environment", () => {
+    expect(deployment).not.toMatch(/secretRef|secretKeyRef/);
+  });
+
+  it("is the Secret that existingSecret names, mounted read-only where SECRETS_DIR says", () => {
+    expect(deployment).toContain("- {name: app-secrets, secret: {secretName: {{ .Values.existingSecret }}, optional: true, defaultMode: 0400}}");
+    expect(deployment).toContain("- {name: app-secrets, mountPath: /run/secrets/app, readOnly: true}");
+    expect(deployment).toContain("- {name: SECRETS_DIR, value: /run/secrets/app}");
+    expect(Object.keys(schema.properties.env.properties)).not.toContain("SECRETS_DIR");
+  });
+
+  it("gives the files, which are root's, to the group the bot runs as", () => {
+    expect(deployment).toMatch(/"market-maker\.podSecurityContext" 1000 [^\n]*\n(\s*#[^\n]*\n)? {8}fsGroup: 1000$/m);
+  });
+});
+
 // Without any one of these the chart still renders, and Prometheus silently scrapes nothing.
 describe("the metrics port", () => {
   const values = parse(read("helm/values.yaml")) as { service: { port: number }; metrics: { port: number }; networkPolicy: { metrics: { namespace: string } } };
