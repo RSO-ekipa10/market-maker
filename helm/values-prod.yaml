@@ -12,4 +12,4 @@ networkPolicy:
 
 resources:
   limits: {memory: 256Mi}
-  requests: {cpu: 50m, memory: 96Mi}
+  requests: {cpu: 25m, memory: 96Mi}

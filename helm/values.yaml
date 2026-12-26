@@ -75,7 +75,7 @@ podAnnotations: {}
 
 resources:
   limits: {memory: 256Mi}
-  requests: {cpu: 50m, memory: 96Mi}
+  requests: {cpu: 25m, memory: 96Mi}
 
 # Readiness may take 4 s, so a busy moment does not drop the Pod from the endpoints; startup and liveness keep the
 # kubelet default of 1 s. A timeout must stay below its periodSeconds.
