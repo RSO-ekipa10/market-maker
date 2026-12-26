@@ -12,7 +12,7 @@ afterEach(async () => {
 
 function setup() {
   const metrics = createMetrics({ tenantOf: () => null });
-  const checks = { brokerState: () => "connected" as const, isDraining: () => false };
+  const checks = { brokerState: () => "connected" as const, untriedConsumers: () => [], refusedConsumers: () => [], isDraining: () => false };
   const app = buildHealthApp({ logger: pino({ level: "silent" }), checks, metrics });
   started.push(app);
   const counted = async () => (await samplesOf(metrics.registry, "http_requests_total")).map(({ labels }) => labels);

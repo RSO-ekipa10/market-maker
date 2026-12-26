@@ -11,6 +11,10 @@ export type BrokerState = "connected" | "disconnected" | "not_configured";
 export interface HealthChecks {
   /** State of the event consumers shown by readiness; `not_configured` when the bot runs without a broker. */
   brokerState(): BrokerState;
+  /** The streams whose consumer is still at its first attempt. */
+  untriedConsumers(): string[];
+  /** The streams whose consumer the broker has refused since the start (see JetStreamConsumer). */
+  refusedConsumers(): string[];
   /** True once SIGTERM arrived: readiness then answers 503 while running work finishes. */
   isDraining(): boolean;
 }
@@ -48,8 +52,9 @@ const isClientError = (status: unknown): status is number => typeof status === "
  * Creates the Fastify app without listening (tests drive it with app.inject).
  *
  * - `/health/startup`: up as soon as the server answers.
- * - `/health/ready`: 503 `shutting_down` while draining, otherwise 200 with the broker state. The state is reported
- *   but never fails the probe, so a broker restart cannot stall a rollout or the smoke test.
+ * - `/health/ready`: 503 `shutting_down` while draining, 503 `not_ready` until the first attempt of every consumer has
+ *   ended, and while the broker refuses one that has not read yet, so that the smoke test fails such a release. Otherwise 200 with the broker state, which is reported
+ *   and never fails the probe: a broker restart cannot stall a rollout.
  * - `/health/live`: up while the process answers; it checks nothing, so no outage elsewhere restarts the Pod.
  */
 export function buildHealthApp({ logger, checks, metrics }: HealthAppDeps): FastifyInstance {
@@ -85,6 +90,10 @@ export function buildHealthApp({ logger, checks, metrics }: HealthAppDeps): Fast
   app.get(PROBE_PATHS.live, quiet, () => ({ status: "up" }));
   app.get(PROBE_PATHS.ready, quiet, (request, reply) => {
     if (checks.isDraining()) return reject(request, reply, 503, "shutting_down", "The service is shutting down");
+    const untried = checks.untriedConsumers();
+    if (untried.length > 0) return reject(request, reply, 503, "not_ready", `The consumers of ${untried.join(", ")} have not been tried yet`);
+    const refused = checks.refusedConsumers();
+    if (refused.length > 0) return reject(request, reply, 503, "not_ready", `The broker refuses the consumers of ${refused.join(", ")}`);
     return { status: "up", broker: readBroker(request.log) };
   });
 

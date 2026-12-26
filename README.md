@@ -110,11 +110,12 @@ restart. A change made by hand in the cluster is undone.
 | Path | Answer |
 |---|---|
 | `GET /health/startup` | `200` once the server listens |
-| `GET /health/ready` | `503` (`application/problem+json`, code `shutting_down`) while the service drains after SIGTERM, otherwise `200 {"status": "up", "broker": "connected" \| "disconnected" \| "not_configured"}` |
+| `GET /health/ready` | `503` (`application/problem+json`, code `shutting_down`) while the service drains after SIGTERM, `503` (code `not_ready`) until the first attempt of both consumers has ended and while the broker refuses one that has not read yet, otherwise `200 {"status": "up", "broker": "connected" \| "disconnected" \| "not_configured"}` |
 | `GET /health/live` | `200` while the process runs |
 
 `broker` is `connected` while both consumers are consuming, `disconnected` otherwise (also while a stream is missing) and
-`not_configured` without `NATS_URL`. It is reported and never turned into a `503`, so a broker restart cannot stall a rollout. Any other path
+`not_configured` without `NATS_URL`. It is reported and never turned into a `503`, so a broker restart cannot stall a rollout. A broker that refuses a consumer
+of a version that has not read yet is different: the smoke test then fails, and the release is taken back. Any other path
 is a `404` problem (`application/problem+json`).
 
 ## Metrics

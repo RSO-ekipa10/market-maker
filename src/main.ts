@@ -110,6 +110,8 @@ async function start(): Promise<void> {
         if (consumers.length === 0) return "not_configured";
         return consumers.every((consumer) => consumer.isConsuming()) ? "connected" : "disconnected";
       },
+      untriedConsumers: () => consumers.filter((consumer) => consumer.untried()).map((consumer) => consumer.stream),
+      refusedConsumers: () => consumers.filter((consumer) => consumer.refused()).map((consumer) => consumer.stream),
       isDraining: () => draining,
     },
   });
