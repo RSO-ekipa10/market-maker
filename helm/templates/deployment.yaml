@@ -24,17 +24,23 @@ spec:
     spec:
       automountServiceAccountToken: false
       securityContext: {{- include "market-maker.podSecurityContext" 1000 | nindent 8 }}
+        # Group of the mounted Secret's files, which belong to root.
+        fsGroup: 1000
       # Longer than the largest drain delay (15 s) plus the 10 s a shutdown may take.
       terminationGracePeriodSeconds: 30
       volumes:
         - {name: tmp, emptyDir: {sizeLimit: 16Mi}}
         - name: runtime
           configMap: {name: {{ include "market-maker.runtimeName" . }}}
+        # Files, not environment variables, which every child process inherits (ADR-064). They are read only at start,
+        # so a changed Secret has to restart the Pod. Without the Secret the folder is empty.
+        - {name: app-secrets, secret: {secretName: {{ .Values.existingSecret }}, optional: true, defaultMode: 0400}}
       containers:
         - name: market-maker
           envFrom:
             - configMapRef: {name: {{ $name }}}
-            - secretRef: {name: {{ .Values.existingSecret }}, optional: true}
+          env:
+            - {name: SECRETS_DIR, value: /run/secrets/app}
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}{{ with .Values.image.digest }}@{{ . }}{{ end }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           ports:
@@ -45,6 +51,7 @@ spec:
           {{- end }}
           volumeMounts:
             - {name: tmp, mountPath: /tmp}
+            - {name: app-secrets, mountPath: /run/secrets/app, readOnly: true}
             # The whole directory, never a subPath: the kubelet updates a ConfigMap by swapping a link, and a subPath
             # mount would show the first content until the Pod dies.
             - {name: runtime, mountPath: {{ include "market-maker.runtimeMount" . }}, readOnly: true}

@@ -62,7 +62,7 @@
     },
     "env": {
       "type": "object",
-      "description": "Startup settings that are not secret, limited like src/config.ts limits them. Other keys are refused; PORT, METRICS_PORT, TRADING_URL and RUNTIME_CONFIG_FILE are rendered by the chart, and the client secret belongs in the Secret named by existingSecret.",
+      "description": "Startup settings that are not secret, limited like src/config.ts limits them. Other keys are refused; PORT, METRICS_PORT, TRADING_URL and RUNTIME_CONFIG_FILE are rendered by the chart, the client secret belongs in the Secret named by existingSecret, and the chart itself says where that is mounted (SECRETS_DIR).",
       "additionalProperties": false,
       "properties": {
         "APP_ENV": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "not": { "enum": ["local"] }, "description": "Lowercase letters, digits and dashes, and not local." },

@@ -340,7 +340,11 @@ identity provider and DNS; it picks them by the Pod labels in `networkPolicy.egr
 the cluster. The runtime ConfigMap is mounted as a directory, and a change to it does not
 restart the Pod. The optional Secret `market-maker-env` (`MARKET_MAKER_CLIENT_SECRET`) is created by `deployments` from
 the organization secret `MARKET_MAKER_ENV` and is never part of the chart; the release names the image by tag and
-digest.
+digest. The chart mounts the Secret read-only at `/run/secrets/app` and sets `SECRETS_DIR` to that folder, so the client
+secret is not in the process environment, where child processes, `kubectl describe` or a dump would show it. The files
+are read at start only; after a change of the Secret the Pod has to restart. A runtime key placed in the Secret is
+only the value at start: where the runtime file sets it too, the file wins. To see which keys the Pod has (names only,
+never the content): `kubectl exec -n prod deploy/market-maker -- ls /run/secrets/app`.
 
 ## Follow-ups
 
