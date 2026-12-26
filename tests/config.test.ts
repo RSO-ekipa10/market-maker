@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   ConfigError,
   DEFAULT_RUNTIME_SETTINGS,
@@ -267,5 +270,33 @@ describe("parseRuntimeFile", () => {
     expect(result.settings).toEqual({ logLevel: "info", quoting: { enabled: true, spreadMicro: 20_000, levels: 4, recheckIntervalMs: 30_000 } });
     expect(result.problems).toEqual([expect.stringContaining("LOG_LEVEL is set in the environment"), expect.stringContaining("SPREAD_MICRO is set in the environment")]);
     expect(result.quotingFailedClosed).toBe(false);
+  });
+});
+
+describe("settings from files", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "config-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("a file in SECRETS_DIR wins over the environment", () => {
+    writeFileSync(join(dir, "MARKET_MAKER_CLIENT_SECRET"), "from-the-file\n");
+    expect(loadConfig({ ...PRODUCTION, SECRETS_DIR: dir }).keycloak?.clientSecret).toBe("from-the-file");
+  });
+
+  it("without SECRETS_DIR the environment is read as before", () => {
+    writeFileSync(join(dir, "MARKET_MAKER_CLIENT_SECRET"), "from-the-file");
+    expect(loadConfig(PRODUCTION).keycloak?.clientSecret).toBe(PRODUCTION.MARKET_MAKER_CLIENT_SECRET);
+  });
+
+  it("names a directory that cannot be read beside the other problems", () => {
+    const missing = join(dir, "nothing");
+    expect(problemsOf({ ...PRODUCTION, PORT: "0", SECRETS_DIR: missing })).toEqual([
+      `SECRETS_DIR: the directory ${missing} cannot be read (ENOENT)`,
+      "PORT must be an integer from 1 to 65535",
+    ]);
   });
 });

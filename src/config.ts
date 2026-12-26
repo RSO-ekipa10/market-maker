@@ -1,7 +1,9 @@
 import { LEVELS_MAX, SPREAD_MICRO_MAX, SPREAD_MICRO_MIN } from "./domain/pricing.js";
+import { SecretFilesError, withSecretFiles } from "./secret-files.js";
 import type { QuotingSettings } from "./usecases/ports.js";
 
-// Settings come from environment variables and are checked once at startup. All violations are collected and reported
+// Settings come from environment variables, and for the secrets from the files of SECRETS_DIR, which a local run does
+// without. They are checked once at startup. All violations are collected and reported
 // together in one error; the offending values themselves are never echoed (the client secret is one of them).
 //
 // ADR-037 orders the sources: defaults, then the watched runtime file, then the environment, which always wins. This
@@ -198,7 +200,16 @@ function readKeycloak(reader: EnvReader, rawUrl: string | undefined, tradingWith
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const reader = new EnvReader(env);
+  let settings = env;
+  let unreadable: string | undefined;
+  try {
+    settings = withSecretFiles(env);
+  } catch (error) {
+    if (!(error instanceof SecretFilesError)) throw error;
+    unreadable = error.message;
+  }
+  const reader = new EnvReader(settings);
+  if (unreadable !== undefined) reader.problems.push(unreadable);
 
   const appEnv = reader.string("APP_ENV") ?? "production";
   if (!APP_ENV_PATTERN.test(appEnv)) reader.problems.push("APP_ENV must be lowercase letters, digits and dashes");
