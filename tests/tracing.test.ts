@@ -7,14 +7,16 @@ import { JetStreamConsumer, TRADING_CONSUMER } from "../src/adapters/nats/jetstr
 import type { JetStreamConsumerOptions } from "../src/adapters/nats/jetstream-consumer.js";
 import { handleMarketMessage } from "../src/adapters/nats/message-handlers.js";
 import { processInTrace } from "../src/adapters/tracing/consumed.js";
+import { inSpan } from "../src/adapters/tracing/span.js";
 import { startTracing } from "../src/adapters/tracing/tracing.js";
 import type { Tracing } from "../src/adapters/tracing/tracing.js";
 import { TradingHttpClient } from "../src/adapters/trading/trading-http-client.js";
 import { createLogger } from "../src/logger.js";
 import { QuoteMarket } from "../src/usecases/quote-market.js";
 import { ReactToMarketEvent } from "../src/usecases/react-to-market-event.js";
+import { RecheckOpenMarkets } from "../src/usecases/recheck-open-markets.js";
 import { FakeNats } from "./support/fake-nats.js";
-import { FixedRandom, InstantDelay, MARKET_1, RecordingLogger, TENANT_A, TestClock, TestSettings, bookOf } from "./support/fakes.js";
+import { FixedRandom, InstantDelay, MARKET_1, MARKET_2, RecordingLogger, TENANT_A, TestClock, TestSettings, bookOf } from "./support/fakes.js";
 import { ownPorts } from "./support/ports.js";
 import { startTraceStore } from "./support/traces.js";
 
@@ -39,15 +41,17 @@ const trade = (n: number) => ({
   data: { tradeSequence: n, userId: "private-user" },
 });
 
-/** Trading's internal port with one market whose offers are out of date, so that every quote run ends in a PUT. */
+/** Trading's internal port. The offers of its markets are out of date, so that every quote run ends in a PUT. */
 async function startTrading() {
   const asked: { method: string | undefined; traceparent: string | undefined }[] = [];
   let held: Promise<void> = Promise.resolve();
   let status = 200;
+  let open: string[] = [];
   const answer = async (request: IncomingMessage): Promise<unknown> => {
     asked.push({ method: request.method, traceparent: request.headers["traceparent"] as string | undefined });
     await held;
-    return bookOf({ marketId: MARKET_1, tenantId: TENANT_A });
+    const books = open.map((marketId) => bookOf({ marketId, tenantId: TENANT_A }));
+    return request.url?.includes("?") ? { items: books.map(({ market }) => market), nextCursor: null } : bookOf({ marketId: MARKET_1, tenantId: TENANT_A });
   };
   const server = createServer((request, response) => {
     request.resume();
@@ -58,6 +62,7 @@ async function startTrading() {
     asked,
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     respond: (next: number) => void (status = next),
+    lists: (...marketIds: string[]) => void (open = marketIds),
     /** Every answer waits until the returned function is called. */
     hold(): () => void {
       let release = (): void => undefined;
@@ -78,6 +83,7 @@ let broker: FakeNats;
 let tracing: Tracing;
 let lines: Record<string, unknown>[];
 let quote: QuoteMarket;
+let recheck: RecheckOpenMarkets;
 let consumer: JetStreamConsumer;
 let received: number;
 
@@ -98,6 +104,7 @@ beforeEach(async () => {
     logger,
   });
   quote = new QuoteMarket({ trading: client, settings: new TestSettings(), clock: new TestClock(), delay: new InstantDelay(), random: new FixedRandom(0.5), logger });
+  recheck = new RecheckOpenMarkets({ trading: client, settings: new TestSettings(), quote, logger, inTrace: (work) => inSpan("recheck", {}, work) });
   const react = new ReactToMarketEvent(quote, new Date(0));
   broker = new FakeNats(own.ports[0] as number);
   broker.addStream("TRADING");
@@ -191,5 +198,40 @@ describe("the trace of an event", () => {
 
     // The first two calls are those of the run in progress, which was in no trace.
     expect(trading.asked.map(({ traceparent: sent }) => sent?.slice(3, 35))).toEqual([undefined, undefined, traceId(1), traceId(1)]);
+  });
+});
+
+describe("the trace of a check of the open markets", () => {
+  const check = () => recheck.execute({ correlationId: "check-1" });
+
+  it("is one of its own for all the markets it finds, and each log line of their runs names it", async () => {
+    trading.lists(MARKET_1, MARKET_2);
+    expect(await check()).toMatchObject({ markets: 2, quoted: 2 });
+    expect(await check()).toMatchObject({ markets: 2, quoted: 2 });
+    await tracing.stop();
+
+    const checks = store.spans().filter(({ name }) => name === "recheck");
+    expect(checks.map(({ parentSpanId, failed }) => [parentSpanId, failed])).toEqual([
+      [null, false],
+      [null, false],
+    ]);
+    const traces = checks.map((span) => span.traceId);
+    expect(new Set(traces).size).toBe(2);
+    const sent = trading.asked.map(({ method, traceparent: header }) => [method, header?.slice(3, 35)]);
+    const quoted = (trace: string | undefined) => ["GET", "PUT", "GET", "PUT"].map((method) => [method, trace]);
+    // The listing comes before the trace: only its answer says whether there is anything to do.
+    expect(sent).toEqual([["GET", undefined], ...quoted(traces[0]), ["GET", undefined], ...quoted(traces[1])]);
+    const runs = lines.filter(({ marketId }) => marketId !== undefined);
+    expect(runs.map(({ trace_id }) => trace_id)).toEqual([traces[0], traces[0], traces[1], traces[1]]);
+  });
+
+  it("is not made when no market is open, or when trading does not answer", async () => {
+    expect(await check()).toMatchObject({ completed: true, markets: 0 });
+    trading.respond(503);
+    expect(await check()).toMatchObject({ completed: false, markets: 0 });
+    await tracing.stop();
+
+    expect(trading.asked).toHaveLength(2);
+    expect(store.spans()).toEqual([]);
   });
 });

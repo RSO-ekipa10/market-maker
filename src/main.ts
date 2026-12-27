@@ -9,6 +9,7 @@ import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-
 import { mathRandom, newCorrelationId, systemClock, systemDelay } from "./adapters/system.js";
 import { ClientCredentialsTokenProvider } from "./adapters/trading/token-provider.js";
 import { TradingHttpClient } from "./adapters/trading/trading-http-client.js";
+import { inSpan } from "./adapters/tracing/span.js";
 import { startTracing } from "./adapters/tracing/tracing.js";
 import { ConfigError, keycloakTokenUrl, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./config.js";
 import type { Config } from "./config.js";
@@ -100,7 +101,7 @@ async function start(): Promise<void> {
   const quote = new QuoteMarket({ trading, settings: rules, clock: systemClock, delay: systemDelay, random: mathRandom, logger: log, observer: createQuoteMetrics(metrics.registry) });
   const consumers = buildConsumers(config, new ReactToMarketEvent(quote, startedAt), log);
   const scheduler = new RecheckScheduler({
-    recheck: new RecheckOpenMarkets({ trading, settings: rules, quote, logger: log }),
+    recheck: new RecheckOpenMarkets({ trading, settings: rules, quote, logger: log, inTrace: (work) => inSpan("recheck", {}, work) }),
     settings: rules,
     logger: log,
     newCorrelationId,

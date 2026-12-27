@@ -11,6 +11,8 @@ export interface RecheckDeps {
   settings: QuotingSettingsSource;
   /** Only the list call is used. */
   trading: TradingClient;
+  /** Runs what a check does with the open markets it found as one trace; without it, untraced. */
+  inTrace?: <T>(work: () => Promise<T>) => Promise<T>;
 }
 
 /** Positions in the list order, counted from 0 over all pages: the walk quotes `from` up to, but not including, `until`. */
@@ -18,6 +20,9 @@ interface Span {
   from: number;
   until: number;
 }
+
+/** A page of the list, or whatever the call for it threw. */
+type Listed = { page: OpenMarketsPage } | { failure: unknown };
 
 /** Where a walk through the list stopped: at its end, or earlier. */
 type WalkEnd = "done" | "ended";
@@ -83,25 +88,36 @@ export class RecheckOpenMarkets implements RecheckOpenMarketsUseCase {
 
     const first = this.resumeAt;
     const run: Run = { input, context: { correlationId: input.correlationId }, summary, reached: first };
-    // From the resume position to the end, then, if there is anything before it, the front of the list up to it.
-    const spans: Span[] = [{ from: first, until: Infinity }];
-    if (first > 0) spans.push({ from: 0, until: first });
-    for (const span of spans) {
-      if ((await this.walk(run, span)) === "ended") return summary;
+    if (input.shouldStop?.()) {
+      this.endForShutdown(run);
+      return summary;
     }
-    this.resumeAt = 0;
+    // Listed ahead of the trace, so that a check that finds no open market leaves none.
+    const opening = await this.listPage(run, null);
+    const work = (): Promise<void> => this.walkAll(run, first, opening);
+    if (this.deps.inTrace && "page" in opening && opening.page.items.length > 0) await this.deps.inTrace(work);
+    else await work();
     return summary;
   }
 
-  /** One walk from the first page, quoting the positions of `span`. */
-  private async walk(run: Run, span: Span): Promise<WalkEnd> {
+  /** From the resume position to the end, then, if there is anything before it, the front of the list up to it. */
+  private async walkAll(run: Run, first: number, opening: Listed): Promise<void> {
+    if ((await this.walk(run, { from: first, until: Infinity }, opening)) === "ended") return;
+    if (first > 0 && (await this.walk(run, { from: 0, until: first })) === "ended") return;
+    this.resumeAt = 0;
+  }
+
+  /** One walk from the first page, quoting the positions of `span`. `opening` is that page if it has been listed already. */
+  private async walk(run: Run, span: Span, opening?: Listed): Promise<WalkEnd> {
     let cursor: string | null = null;
     let position = 0;
+    let ahead = opening;
     for (;;) {
       if (run.input.shouldStop?.()) return this.endForShutdown(run);
-      const listed = await this.listPage(run, cursor);
+      const listed: Listed = ahead ?? (await this.listPage(run, cursor));
+      ahead = undefined;
       if ("failure" in listed) return this.endForTrading(run, listed.failure);
-      const { items, nextCursor } = listed.page;
+      const { items, nextCursor }: OpenMarketsPage = listed.page;
 
       for (const market of items) {
         const at = position;
@@ -131,7 +147,7 @@ export class RecheckOpenMarkets implements RecheckOpenMarketsUseCase {
   }
 
   /** Whatever the list call throws ends the run, so it comes back as a value instead of reaching the walk's own handling. */
-  private async listPage(run: Run, cursor: string | null): Promise<{ page: OpenMarketsPage } | { failure: unknown }> {
+  private async listPage(run: Run, cursor: string | null): Promise<Listed> {
     try {
       return { page: await this.deps.trading.listOpenMarkets({ cursor, limit: LIST_PAGE_SIZE }, run.context) };
     } catch (failure) {
