@@ -59,6 +59,8 @@ restart; a variable that is set in the environment keeps its value, whatever the
 | `APP_ENV` | `production` | no | Name of the environment: lowercase letters, digits and dashes. `local` may leave out the settings for NATS, trading and Keycloak; any other name requires them |
 | `PORT` | `8080` | no | HTTP port of the health probes |
 | `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics`, 1 to 65535, never the same as `PORT` (see "Metrics") |
+| `SERVICE_VERSION` | `unknown` | no | The running version, in the traces. The image sets it itself, from its build argument `VERSION` (the commit) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | no | Where the traces go, e.g. `http://tempo:4318`: the base address of a receiver of OTLP over HTTP, no login. Without it none are sent |
 | `LOG_LEVEL` | `info` | no | **runtime.** `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 | `QUOTING_ENABLED` | `true` | no | **runtime.** The kill switch: `false` stops every call to trading. The offers already resting stay and keep filling; it does not withdraw them |
 | `SPREAD_MICRO` | `20000` | no | **runtime.** The spread in microcredits per share, 20 000 to 200 000; each side's cheapest offer sits half of it above the reference price. The minimum keeps every level at or above the curve |
@@ -232,7 +234,7 @@ On SIGTERM or SIGINT:
 2. **Stop** both consumers (the message in hand is finished and settled), the periodic check (a run in progress ends after
    the market it is quoting), then the runtime-file watcher.
 3. **Close** the HTTP server, then the metrics listener, and exit with `0`. If stopping and closing take more than 10 seconds after the delay, the
-   process exits with `1`.
+   process exits with `1`. The last traces go out at the end, for 2 seconds at most.
 
 A second signal changes nothing.
 

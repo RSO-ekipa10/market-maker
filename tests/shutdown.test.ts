@@ -19,6 +19,7 @@ function arrange(options: Partial<Omit<ShutdownOptions, "logger" | "exit">> = {}
     stopRecheck: noting("stopRecheck"),
     stopRuntimeConfig: noting("stopRuntimeConfig"),
     closeServer: noting("closeServer"),
+    sendTraces: noting("sendTraces"),
     ...replaced,
   };
   const logger = new RecordingLogger();
@@ -45,7 +46,7 @@ describe("createShutdown", () => {
 
     await vi.advanceTimersByTimeAsync(1);
     await finished;
-    expect(order).toEqual(["drain", "stopConsumers", "stopRecheck", "stopRuntimeConfig", "closeServer"]);
+    expect(order).toEqual(["drain", "stopConsumers", "stopRecheck", "stopRuntimeConfig", "closeServer", "sendTraces"]);
     expect(exit).toHaveBeenCalledExactlyOnceWith(0);
   });
 
@@ -63,7 +64,7 @@ describe("createShutdown", () => {
 
     await Promise.all([shutdown("SIGTERM"), shutdown("SIGINT")]);
 
-    expect(order).toEqual(["drain", "stopConsumers", "stopRecheck", "stopRuntimeConfig", "closeServer"]);
+    expect(order).toEqual(["drain", "stopConsumers", "stopRecheck", "stopRuntimeConfig", "closeServer", "sendTraces"]);
     expect(exit).toHaveBeenCalledTimes(1);
   });
 

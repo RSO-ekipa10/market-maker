@@ -8,6 +8,7 @@ import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-
 import { mathRandom, newCorrelationId, systemClock, systemDelay } from "./adapters/system.js";
 import { ClientCredentialsTokenProvider } from "./adapters/trading/token-provider.js";
 import { TradingHttpClient } from "./adapters/trading/trading-http-client.js";
+import { startTracing } from "./adapters/tracing/tracing.js";
 import { ConfigError, keycloakTokenUrl, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./config.js";
 import type { Config } from "./config.js";
 import { createLogger } from "./logger.js";
@@ -70,6 +71,9 @@ async function start(): Promise<void> {
   const log = createLogger(config.logLevel);
   const started = exitWhileStarting(process, log, (code) => process.exit(code));
   log.info({ appEnv: config.appEnv }, "Starting market-maker");
+
+  // Before the first call goes out. The probes are the only requests the bot serves, so the health app is not traced.
+  const tracing = await startTracing({ service: "market-maker", version: config.version, endpoint: config.tracesEndpoint, tenantOf: () => null, logger: log });
 
   const startup = runtimeSettingsOf(config);
   const rules = new RuntimeSettingsHolder(startup);
@@ -137,6 +141,7 @@ async function start(): Promise<void> {
         await server.close();
         await metricsServer.close();
       },
+      sendTraces: () => tracing.stop(),
     },
     { logger: log, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
   );

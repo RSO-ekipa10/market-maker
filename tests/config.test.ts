@@ -40,6 +40,8 @@ describe("loadConfig", () => {
       isLocal: false,
       port: 8080,
       metricsPort: 9464,
+      version: "unknown",
+      tracesEndpoint: null,
       logLevel: "info",
       runtimeConfigFile: null,
       runtimeConfigPollMs: 10_000,
@@ -89,6 +91,8 @@ describe("loadConfig", () => {
     ["TRADING_URL", "ftp://trading"],
     ["TRADING_URL", "http://user:pw@trading:8081"],
     ["KEYCLOAK_URL", "keycloak:8080"],
+    ["OTEL_EXPORTER_OTLP_ENDPOINT", "tempo:4318"],
+    ["OTEL_EXPORTER_OTLP_ENDPOINT", "http://user:pw@tempo:4318"],
     ["TRADING_TIMEOUT_MS", "99"],
     ["TRADING_RETRIES", "11"],
     ["TRADING_CIRCUIT_FAILURES", "0"],
@@ -121,6 +125,11 @@ describe("loadConfig", () => {
   it("reads every setting, trimming the values", () => {
     const config = loadConfig({ ...PRODUCTION, APP_ENV: " dev ", PORT: "9000", LOG_LEVEL: "debug", SHUTDOWN_DELAY_MS: "2500" });
     expect(config).toMatchObject({ appEnv: "dev", isLocal: false, port: 9000, logLevel: "debug", shutdownDelayMs: 2500 });
+  });
+
+  it("reads where the traces go and which version sends them; an empty value is none", () => {
+    expect(loadConfig({ ...PRODUCTION, OTEL_EXPORTER_OTLP_ENDPOINT: "http://tempo:4318/", SERVICE_VERSION: "c0ffee" })).toMatchObject({ tracesEndpoint: "http://tempo:4318", version: "c0ffee" });
+    expect(loadConfig({ ...PRODUCTION, OTEL_EXPORTER_OTLP_ENDPOINT: "", SERVICE_VERSION: "" })).toMatchObject({ tracesEndpoint: null, version: "unknown" });
   });
 
   it("reads the quoting keys", () => {
