@@ -10,6 +10,7 @@ import { processInTrace } from "../src/adapters/tracing/consumed.js";
 import { inSpan } from "../src/adapters/tracing/span.js";
 import { startTracing } from "../src/adapters/tracing/tracing.js";
 import type { Tracing } from "../src/adapters/tracing/tracing.js";
+import { ClientCredentialsTokenProvider } from "../src/adapters/trading/token-provider.js";
 import { TradingHttpClient } from "../src/adapters/trading/trading-http-client.js";
 import { createLogger } from "../src/logger.js";
 import { QuoteMarket } from "../src/usecases/quote-market.js";
@@ -198,6 +199,31 @@ describe("the trace of an event", () => {
 
     // The first two calls are those of the run in progress, which was in no trace.
     expect(trading.asked.map(({ traceparent: sent }) => sent?.slice(3, 35))).toEqual([undefined, undefined, traceId(1), traceId(1)]);
+  });
+});
+
+describe("a request for a token", () => {
+  const provider = () => new ClientCredentialsTokenProvider({ tokenUrl: `${trading.url}/private-realm/token`, clientId: "private-client", clientSecret: "private-secret" }); // hooks:allow test value
+
+  it("is a span of the trace that waits for it, and the identity provider hears nothing of the trace", async () => {
+    trading.respond(503);
+    await expect(inSpan("work", {}, () => provider().token())).rejects.toThrow("answered 503");
+    await tracing.stop();
+
+    const [request, work] = store.spans();
+    expect(store.spans()).toHaveLength(2);
+    expect(request).toMatchObject({ name: "token request", kind: "internal", parentSpanId: work?.spanId, failed: true, attributes: { "error.type": "TokenUnavailable" } });
+    expect(trading.asked).toEqual([{ method: "POST", traceparent: undefined }]);
+    expect(store.raw()).not.toContain("private");
+  });
+
+  it("starts no trace of its own", async () => {
+    trading.respond(503);
+    await expect(provider().token()).rejects.toThrow("answered 503");
+    await tracing.stop();
+
+    expect(trading.asked).toHaveLength(1);
+    expect(store.spans()).toEqual([]);
   });
 });
 

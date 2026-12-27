@@ -1,4 +1,6 @@
+import { ROOT_CONTEXT, context } from "@opentelemetry/api";
 import type { Clock } from "../../usecases/ports.js";
+import { inSpan, inTrace } from "../tracing/span.js";
 
 export interface ClientCredentialsOptions {
   /** The realm's token endpoint, see keycloakTokenUrl in config.ts. */
@@ -91,13 +93,22 @@ export class ClientCredentialsTokenProvider implements AccessTokenSource {
 
   private async issue(): Promise<string> {
     const startedInEpoch = this.epoch;
-    const issued = readIssuedToken(await this.fetchBody());
+    const issued = readIssuedToken(await this.fetchApart());
     // What is left after the margin; a token that is not worth keeping is used once.
     const keepForMs = issued.lifetimeMs - this.marginMs;
     if (keepForMs > 0 && startedInEpoch === this.epoch) {
       this.kept = { value: issued.value, expiresAtMs: this.now() + keepForMs };
     }
     return issued.value;
+  }
+
+  /**
+   * The trace of whoever asked first shows the wait, but goes no further: the token is for every run that shares the
+   * request and for those to come, so only trading hears of a trace.
+   */
+  private fetchApart(): Promise<unknown> {
+    const ask = (): Promise<unknown> => context.with(ROOT_CONTEXT, () => this.fetchBody());
+    return inTrace() ? inSpan("token request", {}, ask) : ask();
   }
 
   private async fetchBody(): Promise<unknown> {
