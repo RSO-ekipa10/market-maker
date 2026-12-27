@@ -1,6 +1,9 @@
 import { Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
+import { inSpan } from "../src/adapters/tracing/span.js";
+import { startTracing } from "../src/adapters/tracing/tracing.js";
 import { createLogger } from "../src/logger.js";
+import { startTraceStore } from "./support/traces.js";
 
 function capture() {
   const lines: Array<Record<string, unknown>> = [];
@@ -41,6 +44,21 @@ describe("createLogger", () => {
 
     expect(lines[0]?.["err"]).toMatchObject({ message: "Parse Error", code: "HPE_INVALID_METHOD" });
     expect(lines[0]?.["err"]).not.toHaveProperty("rawPacket");
+  });
+
+  it("names the trace in a line written inside one, without being told, and in no other", async () => {
+    const store = await startTraceStore();
+    const { lines, destination } = capture();
+    const logger = createLogger("info", destination);
+    const tracing = await startTracing({ service: "market-maker", version: "c0ffee", endpoint: store.url, tenantOf: () => null, logger });
+    await inSpan("work", {}, () => Promise.resolve(logger.info({ marketId: "m-1" }, "inside")));
+    logger.info("outside");
+    await tracing.stop();
+    await store.close();
+
+    const [span] = store.spans();
+    expect(lines[0]).toMatchObject({ marketId: "m-1", msg: "inside", trace_id: span?.traceId, span_id: span?.spanId });
+    expect(lines[1]).toEqual(expect.not.objectContaining({ trace_id: expect.anything() }));
   });
 
   it("drops lines below the level", () => {

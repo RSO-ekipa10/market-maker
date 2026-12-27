@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { handleMarketMessage, settleMessage } from "../../src/adapters/nats/message-handlers.js";
 import type { HandleResult, SettleableMessage } from "../../src/adapters/nats/message-handlers.js";
 import type { MarketNotice } from "../../src/domain/consumed.js";
+import type { Handling } from "../../src/adapters/tracing/consumed.js";
 import { TradingUnavailable } from "../../src/usecases/errors.js";
 import type { EventOutcome, ReactToMarketEventUseCase } from "../../src/usecases/use-cases.js";
 import { EVENT_1, MARKET_1, RecordingLogger, TENANT_A } from "../support/fakes.js";
@@ -29,6 +30,13 @@ function reacting(end: EventOutcome | Error) {
   return { react, notices };
 }
 
+/** What the trace was told of one message. */
+function traceOf() {
+  const told: { event?: { id: string; type: string }; failed?: unknown } = {};
+  const handling: Handling = { event: (event) => void (told.event = event), failed: (error) => void (told.failed = error) };
+  return { told, handling };
+}
+
 describe("handleMarketMessage", () => {
   it.each<EventOutcome>([
     { kind: "quoted", tradeSequence: 0, offers: 6, attempts: 1 },
@@ -42,25 +50,31 @@ describe("handleMarketMessage", () => {
     { kind: "market_ended" },
   ])("acknowledges an event that ends as $kind", async (outcome) => {
     const { react, notices } = reacting(outcome);
+    const { told, handling } = traceOf();
 
-    await expect(handleMarketMessage(bytes(OPENED), react, new RecordingLogger())).resolves.toEqual({ kind: "ack" });
+    await expect(handleMarketMessage(bytes(OPENED), react, new RecordingLogger(), handling)).resolves.toEqual({ kind: "ack" });
 
+    expect(told).toEqual({ event: { id: EVENT_1, type: OPENED.type } });
     expect(notices).toMatchObject([{ kind: "market_opened", marketId: MARKET_1 }]);
   });
 
   it("asks for another delivery while the market cannot be quoted yet", async () => {
     const { react } = reacting({ kind: "not_ready", reason: "no_starting_price" });
+    const { told, handling } = traceOf();
 
-    await expect(handleMarketMessage(bytes(OPENED), react, new RecordingLogger())).resolves.toEqual({ kind: "nak", reason: "no_starting_price" });
+    await expect(handleMarketMessage(bytes(OPENED), react, new RecordingLogger(), handling)).resolves.toEqual({ kind: "nak", reason: "no_starting_price" });
+    expect(told).toEqual({ event: { id: EVENT_1, type: OPENED.type }, failed: { code: "no_starting_price" } });
   });
 
   it("asks for another delivery when the run fails, and logs the error", async () => {
     const logger = new RecordingLogger();
     const error = new TradingUnavailable("trading cannot answer");
+    const { told, handling } = traceOf();
 
-    const result = await handleMarketMessage(bytes(OPENED), reacting(error).react, logger);
+    const result = await handleMarketMessage(bytes(OPENED), reacting(error).react, logger, handling);
 
     expect(result).toEqual({ kind: "nak", reason: "TradingUnavailable" });
+    expect(told.failed).toBe(error);
     expect(logger.lines).toMatchObject([{ level: "warn", fields: { marketId: MARKET_1, eventId: EVENT_1, err: error } }]);
     expect(JSON.stringify(logger.lines)).not.toContain("not for the log");
   });
@@ -74,10 +88,13 @@ describe("handleMarketMessage", () => {
   ])("acknowledges a message that is %s and makes no run", async (_what, body, level) => {
     const logger = new RecordingLogger();
     const { react, notices } = reacting({ kind: "market_ended" });
+    const { told, handling } = traceOf();
 
-    await expect(handleMarketMessage(bytes(body), react, logger)).resolves.toEqual({ kind: "ack" });
+    await expect(handleMarketMessage(bytes(body), react, logger, handling)).resolves.toEqual({ kind: "ack" });
 
     expect(notices).toEqual([]);
+    // An event the bot does not act on is no failure.
+    expect(told).toEqual(level === "warn" ? { failed: { code: "not_an_event" } } : {});
     expect(logger.lines.map((line) => line.level)).toEqual([level]);
     expect(JSON.stringify(logger.lines)).not.toContain("not for the log");
   });

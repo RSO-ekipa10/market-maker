@@ -19,6 +19,10 @@ service: {port: 8080}
 # by the scrape annotations.
 metrics: {port: 9464}
 
+# Where the traces go: the base address of a receiver of OTLP over HTTP, e.g. http://tempo.monitoring:4318. Rendered as
+# OTEL_EXPORTER_OTLP_ENDPOINT; empty, the bot sends none.
+tracing: {endpoint: ""}
+
 # Startup settings that are not secret; they become a ConfigMap, all as strings. The environment is read once at start,
 # so a change restarts the Pod. README.md describes each key, the schema bounds it like src/config.ts does. PORT,
 # METRICS_PORT, TRADING_URL and RUNTIME_CONFIG_FILE are rendered by the chart, so the schema refuses them here.
@@ -85,9 +89,10 @@ probes:
   liveness: {path: /health/live, periodSeconds: 10, timeoutSeconds: 1, failureThreshold: 3}
 
 # Admits only the smoke test Pod of this release to the bot's port and only the monitoring namespace to the metrics
-# port, and lets the bot reach only trading's internal port (trading.port above), NATS, the identity provider and DNS. Needs a network policy engine in the cluster; without one it
-# has no effect. The destinations are Pods of the release's own namespace, picked by the labels below: a label that
-# matches nothing cuts the bot off from that service. Off here, on in values-prod.yaml.
+# port, and lets the bot reach only trading's internal port (trading.port above), NATS, the identity provider, DNS and,
+# once tracing.endpoint is set, the store of the traces. Needs a network policy engine in the cluster; without one it has
+# no effect. Trading, NATS and the identity provider are Pods of the release's own namespace, picked by the labels below:
+# a label that matches nothing cuts the bot off from that service. Off here, on in values-prod.yaml.
 networkPolicy:
   enabled: false
   # Where Prometheus runs: every Pod of this namespace may reach the metrics port.
@@ -103,6 +108,11 @@ networkPolicy:
     keycloak:
       podLabels: {app.kubernetes.io/name: identity}
       port: 8080
+    # The store of the traces: every Pod of this namespace, on the port that tracing.endpoint dials. Without the rule the
+    # traces would get lost and only the bot's log would say so.
+    traces:
+      namespaceLabels: {kubernetes.io/metadata.name: monitoring}
+      port: 4318
     # Selected by its kubernetes.io/metadata.name label, which every namespace carries.
     dnsNamespaceLabels: {kubernetes.io/metadata.name: kube-system}
 

@@ -24,6 +24,10 @@ RUN rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /us
   /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=compile /app/dist ./dist
+# The commit this image is built from; the service calls an empty one "unknown". Down here, since every layer below an
+# ARG is built again when its value changes.
+ARG VERSION=""
+ENV SERVICE_VERSION=$VERSION
 # Unprivileged user of the base image; the chart also demands non-root and a read-only root file system.
 USER node
 # The health probes (8080) and GET /metrics (9464, METRICS_PORT) are the only listeners.

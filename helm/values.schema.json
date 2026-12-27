@@ -3,7 +3,7 @@
   "title": "market-maker chart values",
   "type": "object",
   "additionalProperties": false,
-  "required": ["replicaCount", "image", "service", "metrics", "env", "runtime", "trading", "existingSecret", "resources", "probes", "networkPolicy", "smokeTest"],
+  "required": ["replicaCount", "image", "service", "metrics", "tracing", "env", "runtime", "trading", "existingSecret", "resources", "probes", "networkPolicy", "smokeTest"],
   "definitions": {
     "labels": {
       "type": "object",
@@ -60,9 +60,16 @@
       "required": ["port"],
       "properties": { "port": { "type": "integer", "minimum": 1, "maximum": 65535 } }
     },
+    "tracing": {
+      "type": "object",
+      "description": "The base address the traces are sent to with OTLP over HTTP, without /v1/traces and without credentials (it ends up in the ConfigMap); empty sends none.",
+      "additionalProperties": false,
+      "required": ["endpoint"],
+      "properties": { "endpoint": { "type": "string", "pattern": "^(https?://[^\\s@]+)?$" } }
+    },
     "env": {
       "type": "object",
-      "description": "Startup settings that are not secret, limited like src/config.ts limits them. Other keys are refused; PORT, METRICS_PORT, TRADING_URL and RUNTIME_CONFIG_FILE are rendered by the chart, the client secret belongs in the Secret named by existingSecret, and the chart itself says where that is mounted (SECRETS_DIR).",
+      "description": "Startup settings that are not secret, limited like src/config.ts limits them. Other keys are refused; PORT, METRICS_PORT, OTEL_EXPORTER_OTLP_ENDPOINT, TRADING_URL and RUNTIME_CONFIG_FILE are rendered by the chart, the image itself says which version it is, the client secret belongs in the Secret named by existingSecret, and the chart itself says where that is mounted (SECRETS_DIR).",
       "additionalProperties": false,
       "properties": {
         "APP_ENV": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "not": { "enum": ["local"] }, "description": "Lowercase letters, digits and dashes, and not local." },
@@ -133,11 +140,18 @@
         "egress": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["trading", "nats", "keycloak", "dnsNamespaceLabels"],
+          "required": ["trading", "nats", "keycloak", "traces", "dnsNamespaceLabels"],
           "properties": {
             "trading": { "$ref": "#/definitions/destination" },
             "nats": { "$ref": "#/definitions/destinationWithPort" },
             "keycloak": { "$ref": "#/definitions/destinationWithPort" },
+            "traces": {
+              "type": "object",
+              "description": "The namespace of the traces' store. The templates refuse a port that is not the one of tracing.endpoint.",
+              "additionalProperties": false,
+              "required": ["namespaceLabels", "port"],
+              "properties": { "namespaceLabels": { "$ref": "#/definitions/labels" }, "port": { "type": "integer", "minimum": 1, "maximum": 65535 } }
+            },
             "dnsNamespaceLabels": { "$ref": "#/definitions/labels" }
           }
         }

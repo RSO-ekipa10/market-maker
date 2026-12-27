@@ -25,6 +25,8 @@ export interface ShutdownSteps {
   stopRuntimeConfig: () => Promise<void>;
   /** Stops accepting connections and waits for open ones, the metrics listener after the server. */
   closeServer: () => Promise<void>;
+  /** Sends the last traces, for a limited time; after everything else, which still adds to them. */
+  sendTraces: () => Promise<void>;
 }
 
 type SignalName = "SIGTERM" | "SIGINT";
@@ -73,7 +75,7 @@ const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 /**
  * Builds the shutdown routine: drain, pause for `delayMs`, stop the consumers, the periodic check and the runtime file
- * watcher, close the server, exit 0. A watchdog armed at the drain exits with 1 if all that outlasts
+ * watcher, close the server, send the last traces, exit 0. A watchdog armed at the drain exits with 1 if all that outlasts
  * `delayMs + timeoutMs`; it is unref'd so it cannot hold the process open. A step that throws also exits with 1. Calls
  * after the first are no-ops.
  */
@@ -98,7 +100,7 @@ export function createShutdown(steps: ShutdownSteps, options: ShutdownOptions): 
     let code = 0;
     try {
       if (delayMs > 0) await pause(delayMs);
-      for (const stop of [steps.stopConsumers, steps.stopRecheck, steps.stopRuntimeConfig, steps.closeServer]) await stop();
+      for (const stop of [steps.stopConsumers, steps.stopRecheck, steps.stopRuntimeConfig, steps.closeServer, steps.sendTraces]) await stop();
       logger.info({}, "Stopped");
     } catch (error) {
       logger.error({ err: error }, "Shutdown failed");

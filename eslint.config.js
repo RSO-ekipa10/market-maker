@@ -4,7 +4,7 @@ import tseslint from "typescript-eslint";
 
 // Layering (ADR-001): imports point inwards only. The domain knows no other layer and no framework, use cases know the
 // domain and their ports, adapters never reach into the web layer.
-const FRAMEWORKS = ["fastify", "pino"];
+const FRAMEWORKS = ["fastify", "pino", "@opentelemetry/api"];
 const ENTRY_POINTS = ["**/config.js", "**/main.js"];
 
 const layerPaths = (...layers) => layers.flatMap((layer) => [`**/${layer}/**`, `../${layer}`, `../../${layer}`]);

@@ -2,12 +2,15 @@ import { FakeTradingClient } from "./adapters/fake/fake-trading-client.js";
 import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
 import { createQuoteMetrics } from "./adapters/metrics/quote-metrics.js";
 import { JetStreamConsumer, MARKETS_CONSUMER, TRADING_CONSUMER } from "./adapters/nats/jetstream-consumer.js";
+import type { JetStreamConsumerOptions } from "./adapters/nats/jetstream-consumer.js";
 import { handleMarketMessage } from "./adapters/nats/message-handlers.js";
 import { RecheckScheduler } from "./adapters/recheck-scheduler.js";
 import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
 import { mathRandom, newCorrelationId, systemClock, systemDelay } from "./adapters/system.js";
 import { ClientCredentialsTokenProvider } from "./adapters/trading/token-provider.js";
 import { TradingHttpClient } from "./adapters/trading/trading-http-client.js";
+import { inSpan } from "./adapters/tracing/span.js";
+import { startTracing } from "./adapters/tracing/tracing.js";
 import { ConfigError, keycloakTokenUrl, loadConfig, runtimeKeysInEnv, runtimeSettingsOf } from "./config.js";
 import type { Config } from "./config.js";
 import { createLogger } from "./logger.js";
@@ -59,7 +62,7 @@ function buildConsumers(config: Config, react: ReactToMarketEventUseCase, logger
     logger.warn({}, "NATS_URL is not set: no events are consumed, only the periodic check quotes (APP_ENV=local)");
     return [];
   }
-  const handle = (data: Uint8Array) => handleMarketMessage(data, react, logger);
+  const handle: JetStreamConsumerOptions["handle"] = (data, handling) => handleMarketMessage(data, react, logger, handling);
   return [MARKETS_CONSUMER, TRADING_CONSUMER].map((spec) => new JetStreamConsumer({ url, spec, handle, logger }));
 }
 
@@ -70,6 +73,9 @@ async function start(): Promise<void> {
   const log = createLogger(config.logLevel);
   const started = exitWhileStarting(process, log, (code) => process.exit(code));
   log.info({ appEnv: config.appEnv }, "Starting market-maker");
+
+  // Before the first call goes out. The probes are the only requests the bot serves, so the health app is not traced.
+  const tracing = await startTracing({ service: "market-maker", version: config.version, endpoint: config.tracesEndpoint, tenantOf: () => null, logger: log });
 
   const startup = runtimeSettingsOf(config);
   const rules = new RuntimeSettingsHolder(startup);
@@ -95,7 +101,7 @@ async function start(): Promise<void> {
   const quote = new QuoteMarket({ trading, settings: rules, clock: systemClock, delay: systemDelay, random: mathRandom, logger: log, observer: createQuoteMetrics(metrics.registry) });
   const consumers = buildConsumers(config, new ReactToMarketEvent(quote, startedAt), log);
   const scheduler = new RecheckScheduler({
-    recheck: new RecheckOpenMarkets({ trading, settings: rules, quote, logger: log }),
+    recheck: new RecheckOpenMarkets({ trading, settings: rules, quote, logger: log, inTrace: (work) => inSpan("recheck", {}, work) }),
     settings: rules,
     logger: log,
     newCorrelationId,
@@ -137,6 +143,7 @@ async function start(): Promise<void> {
         await server.close();
         await metricsServer.close();
       },
+      sendTraces: () => tracing.stop(),
     },
     { logger: log, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
   );

@@ -59,6 +59,8 @@ restart; a variable that is set in the environment keeps its value, whatever the
 | `APP_ENV` | `production` | no | Name of the environment: lowercase letters, digits and dashes. `local` may leave out the settings for NATS, trading and Keycloak; any other name requires them |
 | `PORT` | `8080` | no | HTTP port of the health probes |
 | `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics`, 1 to 65535, never the same as `PORT` (see "Metrics") |
+| `SERVICE_VERSION` | `unknown` | no | The running version, in the traces. The image sets it itself, from its build argument `VERSION` (the commit) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | no | Where the traces go, e.g. `http://tempo:4318`: the base address of a receiver of OTLP over HTTP, no login. Without it none are sent (see "Traces") |
 | `LOG_LEVEL` | `info` | no | **runtime.** `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 | `QUOTING_ENABLED` | `true` | no | **runtime.** The kill switch: `false` stops every call to trading. The offers already resting stay and keep filling; it does not withdraw them |
 | `SPREAD_MICRO` | `20000` | no | **runtime.** The spread in microcredits per share, 20 000 to 200 000; each side's cheapest offer sits half of it above the reference price. The minimum keeps every level at or above the curve |
@@ -149,6 +151,47 @@ annotations `prometheus.io/scrape`, `prometheus.io/port` and `prometheus.io/path
 rendering fails when it equals `service.port`. With `networkPolicy.enabled`, the port admits the namespace
 `networkPolicy.metrics.namespace` (`monitoring`).
 
+## Traces
+
+A trace shows one request on its way through the services and where its time went. For the bot it began elsewhere: the
+order of a user leads to a trade, and the new offers that follow are in the trace of that order. The bot takes part with
+OpenTelemetry (ADR-072); the files of [`src/adapters/tracing`](src/adapters/tracing/tracing.ts) are the same in every
+Node service of the platform.
+
+| Span | Made for | Attributes |
+|---|---|---|
+| `process si.chance.trading.TradeExecuted.v1` | each delivery of an event, from the broker's hands to the acknowledgement; `process` alone for a message that is no event the bot can read | `messaging.system`, `messaging.operation.name`, `messaging.operation.type`, `messaging.destination.name` (the subject), `messaging.message.id` (the event's) |
+| `recheck` | each check that finds an open market, a trace of its own for all the markets it goes over | none |
+| `GET trading`, `PUT trading` | each attempt of a call to trading within one of the two above | `http.request.method`, `server.address`, `server.port`, `http.response.status_code` |
+| `token request` | the wait for a new service token within one of the first two | none |
+
+- **Events.** The publishers send the `traceparent` of the request that wrote the event as a header of the message, and
+  the span hangs on the one that published it: the time between the two is the time the event waited. An event given back
+  to the broker has a failed span for each try. A message without the header, with one that cannot be read or with two is
+  handled like any other, without a span.
+- **Several notices, one quote run.** Notices of one market that come while a run of it is going share the next run. That
+  run is in the trace of the first of them, whose `correlationId` it has too. The spans of the others last until the run
+  is over and have no call below them.
+- **The check** lists the open markets before its trace starts, since only the answer says whether there is anything to
+  do. So the first call to list them is in no trace, and a check that finds no market, that fails at that call or that the
+  kill switch stops leaves none.
+- **Calls to trading** carry the trace on in the header `traceparent`. Keycloak gets none: the token is for every run that
+  waits for it and for those to come.
+- **From the log to the trace.** Every line written within a trace has `trace_id` and `span_id`. The summary of a check is
+  written after its trace; it has the `correlationId` of the lines within.
+- **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the work.
+  Without it nothing is sent and the SDK is not loaded, but the trace of an event still goes on to trading.
+- **All are kept**, unless the `traceparent` says that its trace is not (the sampled flag).
+- **A store that is slow or gone** costs a quote run nothing: at most 2048 spans wait, a batch is given up after 5 s and
+  the shutdown waits 2 s for the last one. The log has one line when it starts and one when it is over.
+- **What is left out.** No span has a URL, a market id, an offer, anything of an event's data or a token. A failed span has
+  the code or the class of the error (`error.type`), never its message.
+- **No span** for the probes, the only requests the bot serves, for `/metrics` and for the wait for the next event.
+- **In the chart** the address is the value `tracing.endpoint`, empty by default and rendered as
+  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. With `networkPolicy.enabled` the bot may then also reach the namespace of
+  the store, `networkPolicy.egress.traces` (`monitoring`, port 4318), and rendering fails when that port is not the one of
+  the address.
+
 ## Pricing
 
 The offers come from a constant-product curve, defined in ADR-057. The code is pure and has no I/O: the functions of
@@ -232,7 +275,7 @@ On SIGTERM or SIGINT:
 2. **Stop** both consumers (the message in hand is finished and settled), the periodic check (a run in progress ends after
    the market it is quoting), then the runtime-file watcher.
 3. **Close** the HTTP server, then the metrics listener, and exit with `0`. If stopping and closing take more than 10 seconds after the delay, the
-   process exits with `1`.
+   process exits with `1`. The last traces go out at the end, for 2 seconds at most.
 
 A second signal changes nothing.
 
@@ -291,6 +334,8 @@ npm run test:integration   # the consumers against a real NATS server; needs a r
   in a workflow of its own, [`integration.yml`](.github/workflows/integration.yml).
 - **The events** are tested without a server: reading the envelope, what each event leads to and when a message is
   acknowledged, delivered again or given up.
+- **The traces** are read where they arrive, in a small store on a local port: the shared files by themselves, and the bot
+  wired as in `src/main.ts` between a stand-in for the broker and a small trading.
 - **The use cases** run against an in-memory trading client that follows trading's internal API: stale sequences,
   refusals, trades that fill the cheapest offer first, a market whose reads fail. The same client serves the local mode.
   The periodic check is also run with a scripted quote run, for every way a run can end and every place the next one
@@ -314,7 +359,7 @@ The chart is checked the way the pipeline checks it: `helm lint helm -f helm/val
 |---|---|---|
 | `src/domain` | Units, the book, the offers, the pricing, the reading of an event; no I/O | nothing outside the domain |
 | `src/usecases` | The quote run, the periodic check, the reaction to an event; the ports (interfaces) and the errors they throw | the domain |
-| `src/adapters` | The NATS consumers and message handlers, the trading client with its token provider, the periodic-check scheduler, the clock and delay, the request and quote-run metrics, the runtime-file watcher, an in-memory trading client for local runs and tests | use cases and domain |
+| `src/adapters` | The NATS consumers and message handlers, the trading client with its token provider, the periodic-check scheduler, the clock and delay, the request and quote-run metrics, the traces, the runtime-file watcher, an in-memory trading client for local runs and tests | use cases and domain |
 | `src/web` | The health routes | use cases |
 | `src/main.ts` | Composition root: builds and starts the consumers and the periodic check | everything |
 | `src/config.ts`, `src/secret-files.ts`, `src/shutdown.ts`, `src/logger.ts` | Typed configuration, the secret files, the shutdown sequence (its steps are passed in, so it is tested with fake timers), the structured logger (credentials redacted) | the logger port |
@@ -337,7 +382,7 @@ The chart (`helm`) creates a Deployment (one Pod, `Recreate`), a Service, the en
 ConfigMap, a `helm test` smoke test and, when `networkPolicy.enabled` is set (the prod values set it), a NetworkPolicy.
 The Service exists only so the smoke test can reach `GET /health/ready` by name; nothing else routes to the bot. The
 NetworkPolicy admits that smoke test Pod to the HTTP port and the monitoring namespace to the metrics port, and lets the bot reach only trading's internal port, NATS, the
-identity provider and DNS; it picks them by the Pod labels in `networkPolicy.egress` and needs a network policy engine in
+identity provider, DNS and, when traces are sent, their store; it picks them by the labels in `networkPolicy.egress` and needs a network policy engine in
 the cluster. The runtime ConfigMap is mounted as a directory, and a change to it does not
 restart the Pod. The optional Secret `market-maker-env` (`MARKET_MAKER_CLIENT_SECRET`) is created by `deployments` from
 the organization secret `MARKET_MAKER_ENV` and is never part of the chart; the release names the image by tag and

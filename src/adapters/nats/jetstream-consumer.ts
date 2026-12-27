@@ -3,6 +3,8 @@ import type { ConsumerMessages, JetStreamManager, JsMsg } from "@nats-io/jetstre
 import { connect, nanos } from "@nats-io/transport-node";
 import type { NatsConnection } from "@nats-io/transport-node";
 import type { Logger } from "../../usecases/ports.js";
+import { processInTrace } from "../tracing/consumed.js";
+import type { Handling } from "../tracing/consumed.js";
 import { settleMessage } from "./message-handlers.js";
 import type { HandleResult } from "./message-handlers.js";
 
@@ -31,7 +33,7 @@ export interface JetStreamConsumerOptions {
   url: string;
   spec: ConsumerSpec;
   /** Applies one message body; "ack" only after the work it asks for has ended. */
-  handle: (data: Uint8Array) => Promise<HandleResult>;
+  handle: (data: Uint8Array, handling: Handling) => Promise<HandleResult>;
   /** How long the broker waits for an ack before it delivers again. Default 30 s. */
   ackWaitMs?: number;
   /** How often the broker hears that a message is still in progress. Default 10 s; well under the ack wait. */
@@ -47,6 +49,19 @@ const apiCodeOf = (error: unknown): number | null => (error instanceof JetStream
 /** The broker is there and does not take what this version asks for. With a 5xx it is only busy or still starting. */
 const isRefusal = (error: unknown): boolean =>
   error instanceof JetStreamApiError && error.apiError().err_code !== JetStreamApiCodes.StreamNotFound && error.apiError().code < 500;
+
+/**
+ * The trace that a message names; null without one, and with two, of which neither is sure. The client reads the headers
+ * only when they are asked for, and throws over a block it cannot read: such a message is handled like one without.
+ */
+function traceparentOf(message: JsMsg): string | null {
+  try {
+    const [traceparent, ...others] = message.headers?.values("traceparent") ?? [];
+    return others.length === 0 ? (traceparent ?? null) : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * A durable pull consumer of a stream of another service, created or brought to these settings on every connect. A new
@@ -147,20 +162,23 @@ export class JetStreamConsumer {
     consuming();
     logger.info({ stream: spec.stream, durable: DURABLE_NAME, filters: spec.filterSubjects }, "Consuming events");
     try {
-      for await (const message of messages) await this.process(message);
+      for await (const message of messages) {
+        // The quote run, the log lines and the acknowledgement all belong to the trace that the message names.
+        await processInTrace({ subject: message.subject, traceparent: traceparentOf(message) }, (handling) => this.process(message, handling));
+      }
     } finally {
       this.messages = null;
     }
   }
 
-  private async process(message: JsMsg): Promise<void> {
+  private async process(message: JsMsg, handling: Handling): Promise<void> {
     const { handle, logger, spec } = this.options;
     // A quote run with retries can outlast the ack wait. A publish on a lost connection is dropped, not thrown.
     const working = setInterval(() => {
       if (!this.nc?.isClosed()) message.working();
     }, this.options.workingIntervalMs ?? 10_000);
     try {
-      const result = await handle(message.data);
+      const result = await handle(message.data, handling);
       settleMessage(message, result, { logger, stream: spec.stream, giveUpAfter: GIVE_UP_AFTER_DELIVERIES, nakDelayMs: this.options.nakDelayMs ?? 5000 });
     } finally {
       clearInterval(working);
