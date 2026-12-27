@@ -2,6 +2,7 @@ import { FakeTradingClient } from "./adapters/fake/fake-trading-client.js";
 import { createMetrics, startMetricsServer } from "./adapters/metrics/metrics.js";
 import { createQuoteMetrics } from "./adapters/metrics/quote-metrics.js";
 import { JetStreamConsumer, MARKETS_CONSUMER, TRADING_CONSUMER } from "./adapters/nats/jetstream-consumer.js";
+import type { JetStreamConsumerOptions } from "./adapters/nats/jetstream-consumer.js";
 import { handleMarketMessage } from "./adapters/nats/message-handlers.js";
 import { RecheckScheduler } from "./adapters/recheck-scheduler.js";
 import { RuntimeConfigWatcher, RuntimeSettingsHolder } from "./adapters/runtime-config.js";
@@ -60,7 +61,7 @@ function buildConsumers(config: Config, react: ReactToMarketEventUseCase, logger
     logger.warn({}, "NATS_URL is not set: no events are consumed, only the periodic check quotes (APP_ENV=local)");
     return [];
   }
-  const handle = (data: Uint8Array) => handleMarketMessage(data, react, logger);
+  const handle: JetStreamConsumerOptions["handle"] = (data, handling) => handleMarketMessage(data, react, logger, handling);
   return [MARKETS_CONSUMER, TRADING_CONSUMER].map((spec) => new JetStreamConsumer({ url, spec, handle, logger }));
 }
 
