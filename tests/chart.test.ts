@@ -1,4 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { Ajv } from "ajv";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
@@ -159,6 +161,77 @@ describe("the metrics port", () => {
       /- from:\s+- namespaceSelector:\s+matchLabels:\s+kubernetes\.io\/metadata\.name: \{\{ quote \.Values\.networkPolicy\.metrics\.namespace \}\}\s+ports:\s+- \{port: metrics, protocol: TCP\}/,
     );
     expect(read("helm/templates/service.yaml")).not.toContain("metrics");
+  });
+});
+
+// Without any one of these the chart still renders, and the traces go nowhere without a word.
+describe("the address of the traces", () => {
+  const values = parse(read("helm/values.yaml")) as { tracing: { endpoint: string }; networkPolicy: { egress: { traces: { namespaceLabels: object; port: number } } } };
+  const policy = read("helm/templates/networkpolicy.yaml");
+  const validate = new Ajv({ strict: false, validateSchema: false }).compile(schema);
+
+  it("is empty by default, and becomes OTEL_EXPORTER_OTLP_ENDPOINT only when it is not", () => {
+    expect(values.tracing).toEqual({ endpoint: "" });
+    expect(read("helm/templates/configmap.yaml")).toContain('{{- with .Values.tracing.endpoint }}{{- $_ := set $own "OTEL_EXPORTER_OTLP_ENDPOINT" . }}{{- end }}');
+  });
+
+  it("is an http or https URL without credentials, which the ConfigMap would show, and never set through env", () => {
+    const accepts = (endpoint: string) => validate({ ...values, tracing: { endpoint } });
+    for (const url of ["", "http://tempo.monitoring:4318", "https://traces.example/otlp"]) expect(accepts(url), url).toBe(true);
+    for (const url of ["tempo:4318", "grpc://tempo:4317", "https://user:password@traces.example", "http://tempo:4318 "]) expect(accepts(url), url).toBe(false);
+    for (const key of ["OTEL_EXPORTER_OTLP_ENDPOINT", "SERVICE_VERSION"]) expect(Object.keys(schema.properties.env.properties)).not.toContain(key);
+  });
+
+  it("opens the way to the namespace monitoring on 4318, and only when it is set", () => {
+    expect(values.networkPolicy.egress.traces).toEqual({ namespaceLabels: { "kubernetes.io/metadata.name": "monitoring" }, port: 4318 });
+    expect(policy).toMatch(
+      /^ {4}\{\{- if \.Values\.tracing\.endpoint \}\}\n {4}- to:\n {8}- namespaceSelector: \{matchLabels: \{\{ toJson \$egress\.traces\.namespaceLabels \}\}\}\n {6}ports:\n {8}- \{port: \{\{ \$egress\.traces\.port \}\}, protocol: TCP\}\n {4}\{\{- end \}\}$/m,
+    );
+    expect(policy.split("$egress.traces.namespaceLabels")).toHaveLength(2);
+  });
+
+  it("does not render with a rule for another port than the one it dials", () => {
+    expect(policy).toContain(
+      [
+        '{{- $dialled := regexFind ":[0-9]+$" (urlParse .).host | trimPrefix ":" | default (hasPrefix "https:" . | ternary "443" "80") }}',
+        "{{- if ne $dialled (toString $egress.traces.port) }}",
+        "{{- fail ",
+      ].join("\n"),
+    );
+  });
+
+  // The rendered chart, where helm is installed.
+  describe.skipIf(spawnSync("helm", ["version"]).status !== 0)("rendered with the prod values", () => {
+    const render = (endpoint: string, port = 4318) => {
+      const chart = fileURLToPath(new URL("../helm", import.meta.url));
+      const settings = ["--set", `tracing.endpoint=${endpoint}`, "--set", `networkPolicy.egress.traces.port=${port}`];
+      return spawnSync("helm", ["template", "market-maker", chart, "-f", `${chart}/values-prod.yaml`, ...settings], { encoding: "utf8" });
+    };
+    const monitoring = '- namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name":"monitoring"}}';
+
+    it("has neither the address nor the rule without an endpoint", () => {
+      const { status, stdout } = render("");
+      expect(status).toBe(0);
+      expect(stdout).toContain("kind: NetworkPolicy");
+      expect(stdout).not.toContain("OTEL_EXPORTER_OTLP_ENDPOINT");
+      expect(stdout).not.toContain(monitoring);
+    });
+
+    it.each([
+      ["http://tempo.monitoring:4318", 4318],
+      ["https://tempo.example:4318/otlp", 4318],
+      ["http://tempo.example", 80],
+      ["https://tempo.example/otlp", 443],
+    ])("sends to %s with a rule for port %s and refuses one for another port", (endpoint, port) => {
+      const { status, stdout } = render(endpoint, port);
+      expect(status).toBe(0);
+      expect(stdout).toContain(`OTEL_EXPORTER_OTLP_ENDPOINT: ${endpoint}`);
+      expect(stdout).toContain(`${monitoring}\n      ports:\n        - {port: ${port}, protocol: TCP}`);
+
+      const other = render(endpoint, 4319);
+      expect(other.status).not.toBe(0);
+      expect(other.stderr).toContain("networkPolicy.egress.traces.port must be the port of tracing.endpoint");
+    });
   });
 });
 

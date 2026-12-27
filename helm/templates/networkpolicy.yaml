@@ -1,8 +1,14 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $egress := .Values.networkPolicy.egress }}
+{{- with .Values.tracing.endpoint }}
+{{- $dialled := regexFind ":[0-9]+$" (urlParse .).host | trimPrefix ":" | default (hasPrefix "https:" . | ternary "443" "80") }}
+{{- if ne $dialled (toString $egress.traces.port) }}
+{{- fail "networkPolicy.egress.traces.port must be the port of tracing.endpoint" }}
+{{- end }}
+{{- end }}
 # The only paths of the bot. In: the smoke test Pod of this release to the HTTP port and the namespace of Prometheus to
-# the metrics port; nothing else calls the bot, and the kubelet's probes come from the node. Out: trading's internal port, NATS, the identity provider (for the service token)
-# and DNS. The smoke test Pod carries the same selector labels but has to reach the Service, so the policy leaves it out.
+# the metrics port; nothing else calls the bot, and the kubelet's probes come from the node. Out: trading's internal port, NATS, the identity provider (for the service token),
+# DNS and, when traces are sent, the namespace of their store. The smoke test Pod carries the same selector labels but has to reach the Service, so the policy leaves it out.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -42,6 +48,12 @@ spec:
         - podSelector: {matchLabels: {{ toJson $egress.keycloak.podLabels }}}
       ports:
         - {port: {{ $egress.keycloak.port }}, protocol: TCP}
+    {{- if .Values.tracing.endpoint }}
+    - to:
+        - namespaceSelector: {matchLabels: {{ toJson $egress.traces.namespaceLabels }}}
+      ports:
+        - {port: {{ $egress.traces.port }}, protocol: TCP}
+    {{- end }}
     - to:
         - namespaceSelector: {matchLabels: {{ toJson $egress.dnsNamespaceLabels }}}
       ports:
