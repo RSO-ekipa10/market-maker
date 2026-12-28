@@ -34,7 +34,7 @@ beforeAll(async () => {
     .start();
   server = { host: container.getHost(), port: container.getMappedPort(4222) };
   url = `nats://${server.host}:${String(server.port)}`;
-  connection = await connect({ servers: url });
+  connection = await connect({ servers: url, waitOnFirstConnect: true });
   manager = await jetstreamManager(connection);
   publisher = jetstream(connection);
 });
