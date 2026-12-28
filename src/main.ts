@@ -97,7 +97,7 @@ async function start(): Promise<void> {
 
   const trading = buildTrading(config, log);
   // The bot verifies no token, so no request names a tenant.
-  const metrics = createMetrics({ tenantOf: () => null });
+  const metrics = createMetrics({ tenantOf: () => null, version: config.version });
   const quote = new QuoteMarket({ trading, settings: rules, clock: systemClock, delay: systemDelay, random: mathRandom, logger: log, observer: createQuoteMetrics(metrics.registry) });
   const consumers = buildConsumers(config, new ReactToMarketEvent(quote, startedAt), log);
   const scheduler = new RecheckScheduler({

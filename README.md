@@ -135,11 +135,15 @@ platform (prom-client 15).
 | `http_request_duration_seconds` | histogram, prom-client's default buckets | `method`, `route`, `status_code` |
 | `market_maker_quote_runs_total` | counter | `outcome` |
 | `market_maker_refused_puts_total` | counter | none |
+| `service_info` | gauge, always 1 | `version` |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
 
 - The bot's HTTP surface is the three probes, so the request series count the probes (`route` is `/health/ready` and so
   on), the `404` of any other path and the `400` of a malformed URL, which Fastify answers without any hook (`route` is
   `unmatched` for both; a raw URL never becomes a label value).
+- A request whose client hangs up before the answer is complete is counted with `status_code` `499`, and its duration is
+  the time until then.
+- `service_info` says which version runs (`SERVICE_VERSION`).
 - `tenant` is always `none`: the bot verifies no token, and it never takes a tenant from a header or a body.
 - `outcome` is how one quote run of one market ended: `quoted`, `unchanged` (no `PUT` needed), `stopped`, `not_ready`,
   `not_found`, `disabled` (the kill switch), `contended` (every attempt met a stale sequence), `refused`, or `error`
@@ -263,7 +267,9 @@ between 250 ms and 2 s. Network errors, timeouts, `408`, `429` and `5xx` count a
 retried by the client: after a failure the prices may be stale, so the next attempt reads the book again. A redirect is
 never followed, so the bearer token cannot go to another host. A `401` drops the cached token and fails the call for the
 whole service (the periodic check ends its run; the next call fetches a new token); a `403` means trading does not admit
-the client `market-maker`. The token and the client secret never appear in a log line or an error message.
+the client `market-maker`. The token and the client secret never appear in a log line or an error message. Each attempt gets the
+service token before it enters the circuit and the timeout, so a slow or failing Keycloak opens no circuit to trading.
+The request for a token has a timeout of its own, 3 s.
 
 Failures are counted rather than hidden: the periodic check logs one summary per run, at `warn` when `failed` or `refused`
 is above 0. A `refused` count on every run is a defect to look at; a few right after trading lowered its

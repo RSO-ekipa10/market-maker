@@ -402,8 +402,8 @@ describe("the circuit breaker", () => {
     for (let failures = 0; failures < 3; failures += 1) await failureOf(readBook(client));
   }
 
-  it("opens after circuitFailures failures in a row and then fails fast, without a request or a token", async () => {
-    const { client, sent, tokens, logger } = clientFor([rejects()], OPENS_AFTER_THREE);
+  it("opens after circuitFailures failures in a row and then fails fast, without a request", async () => {
+    const { client, sent, logger } = clientFor([rejects()], OPENS_AFTER_THREE);
     await openCircuit(client);
     expect(sent).toHaveLength(3);
 
@@ -411,7 +411,6 @@ describe("the circuit breaker", () => {
     expect(error).toBeInstanceOf(TradingUnavailable);
     expect(error).toMatchObject({ scope: "service", sent: false, message: "GET bot-book: circuit breaker to trading is open" });
     expect(sent).toHaveLength(3);
-    expect(tokens.token).toHaveBeenCalledTimes(3);
     expect(logger.messages("warn")).toEqual(["Circuit breaker to trading is open"]);
   });
 
@@ -480,6 +479,20 @@ describe("the circuit breaker", () => {
     await failureOf(readBook(client));
     await failureOf(readBook(client));
     expect(await failureOf(replace(client))).toMatchObject({ sent: false, scope: "service" });
+  });
+
+  it("is not opened by a token that is slower than trading's time limit, which never reaches trading", async () => {
+    const slow = (): Promise<string> => new Promise((_resolve, reject) => setTimeout(() => reject(new TokenUnavailable("The token endpoint did not answer in time")), 60));
+    const token = vi.fn<() => Promise<string>>().mockImplementationOnce(slow).mockImplementationOnce(slow).mockResolvedValue(TOKEN);
+    const { client, sent, logger } = clientFor([jsonReply(200, BOOK_JSON)], { timeoutMs: 20, circuitFailures: 2, retries: 0 }, { token });
+
+    const first = await failureOf(readBook(client));
+    await failureOf(replace(client));
+
+    expect(first).toMatchObject({ scope: "service", sent: false, message: "GET bot-book: service token unavailable (The token endpoint did not answer in time)" });
+    await expect(readBook(client)).resolves.toEqual(parseBotBook(BOOK_JSON));
+    expect(sent).toHaveLength(1);
+    expect(logger.messages("warn")).toEqual([]);
   });
 
   it("is not opened by failures to get a token, which never reach trading", async () => {

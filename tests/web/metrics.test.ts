@@ -11,7 +11,7 @@ afterEach(async () => {
 });
 
 function setup() {
-  const metrics = createMetrics({ tenantOf: () => null });
+  const metrics = createMetrics({ tenantOf: () => null, version: "c0ffee" });
   const checks = { brokerState: () => "connected" as const, untriedConsumers: () => [], refusedConsumers: () => [], isDraining: () => false };
   const app = buildHealthApp({ logger: pino({ level: "silent" }), checks, metrics });
   started.push(app);
@@ -48,7 +48,7 @@ describe("the metrics in src/main.ts", () => {
   const main = readFileSync(new URL("../../src/main.ts", import.meta.url), "utf8").replace(/\s+/g, " ");
 
   it("name no tenant, reach the application and count the quote runs on the same registry", () => {
-    expect(main).toContain("createMetrics({ tenantOf: () => null });");
+    expect(main).toContain("createMetrics({ tenantOf: () => null, version: config.version });");
     expect(main).toContain("observer: createQuoteMetrics(metrics.registry)");
     expect(main).toContain("buildHealthApp({ logger: log, metrics, ");
   });

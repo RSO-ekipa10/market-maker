@@ -10,6 +10,7 @@ import {
   ExponentialBackoff,
   handleWhen,
   IsolatedCircuitError,
+  noop,
   retry,
   TaskCancelledError,
   timeout,
@@ -85,17 +86,20 @@ interface Exchange {
   /** With its query. */
   path: string;
   body?: string;
-  policy: IPolicy;
+  /** What repeats the whole attempt, its token included. */
+  repeat: IPolicy;
 }
 
 interface Policies {
-  read: IPolicy;
-  write: IPolicy;
+  /** The reads' retries; the PUT has none. */
+  repeat: IPolicy;
+  /** The circuit and the time limit of one request to trading. */
+  trading: IPolicy;
 }
 
 /**
- * One breaker serves both policies, so the reads and the PUT see the same circuit. The reads are retried outside it,
- * which sends every retry through the breaker again with a fresh timeout; the PUT gets a single attempt.
+ * One breaker serves all calls, so the reads and the PUT see the same circuit. The reads are retried outside it, which
+ * sends every retry through the breaker again with a fresh timeout; the PUT gets a single attempt.
  */
 function policiesFor(settings: TradingPolicyConfig, log: Logger, backoff: { initialMs: number; maxMs: number }): Policies {
   const gate = circuitBreaker(handleWhen(isTransient), {
@@ -113,7 +117,7 @@ function policiesFor(settings: TradingPolicyConfig, log: Logger, backoff: { init
     backoff: new ExponentialBackoff({ initialDelay: backoff.initialMs, maxDelay: backoff.maxMs }),
     maxAttempts: settings.retries,
   });
-  return { read: wrap(repeat, gate, perAttempt), write: wrap(gate, perAttempt) };
+  return { repeat, trading: wrap(gate, perAttempt) };
 }
 
 /**
@@ -122,7 +126,8 @@ function policiesFor(settings: TradingPolicyConfig, log: Logger, backoff: { init
  *
  * Every exchange runs under one policy set made here: a timeout for each attempt, one circuit breaker for all three
  * calls (consecutive failures; half-open after a wait) and, for the two reads only, retries with exponential backoff and
- * jitter outside the breaker. Network errors, timeouts, 408, 429 and 5xx count as failures and are repeated. Any other
+ * jitter outside the breaker. An attempt gets the service token before it enters the breaker and the timeout: a slow
+ * Keycloak says nothing about trading, and the token provider has a timeout of its own. Network errors, timeouts, 408, 429 and 5xx count as failures and are repeated. Any other
  * answer is a result that tells the circuit trading is up, even a refusal. The PUT is not repeated here: it would carry
  * prices from a book that may be stale, so the use case reads again and decides anew.
  *
@@ -132,16 +137,13 @@ function policiesFor(settings: TradingPolicyConfig, log: Logger, backoff: { init
 export class TradingHttpClient implements TradingClient {
   private readonly root: string;
   private readonly send: typeof fetch;
-  private readonly readPolicy: IPolicy;
-  private readonly writePolicy: IPolicy;
+  private readonly policies: Policies;
 
   constructor(private readonly options: TradingHttpClientOptions) {
-    const { read, write } = policiesFor(options.policy, options.logger, {
+    this.policies = policiesFor(options.policy, options.logger, {
       initialMs: options.retryInitialDelayMs ?? FIRST_RETRY_WAIT_MS,
       maxMs: options.retryMaxDelayMs ?? TRADING_RETRY_MAX_DELAY_MS,
     });
-    this.readPolicy = read;
-    this.writePolicy = write;
     this.root = options.baseUrl.replace(/\/+$/, "");
     this.send = options.fetch ?? fetch;
   }
@@ -152,14 +154,14 @@ export class TradingHttpClient implements TradingClient {
       ["limit", String(page.limit)],
     ];
     if (page.cursor !== null) pairs.push(["cursor", page.cursor]);
-    const call: Exchange = { label: "GET open markets", method: "GET", path: `${MARKETS}?${new URLSearchParams(pairs).toString()}`, policy: this.readPolicy };
+    const call: Exchange = { label: "GET open markets", method: "GET", path: `${MARKETS}?${new URLSearchParams(pairs).toString()}`, repeat: this.policies.repeat };
     const { status, text } = await this.exchange(call, context);
     if (status !== 200) throw unexpectedStatus(call.label, status);
     return readBody(call.label, text, parseOpenMarketsPage);
   }
 
   async getBotBook(marketId: string, context: CallContext): Promise<BotBook | null> {
-    const call: Exchange = { label: "GET bot-book", method: "GET", path: `${MARKETS}/${encodeURIComponent(marketId)}/bot-book`, policy: this.readPolicy };
+    const call: Exchange = { label: "GET bot-book", method: "GET", path: `${MARKETS}/${encodeURIComponent(marketId)}/bot-book`, repeat: this.policies.repeat };
     const { status, text } = await this.exchange(call, context);
     if (status === 404) return null;
     if (status !== 200) throw unexpectedStatus(call.label, status);
@@ -176,7 +178,7 @@ export class TradingHttpClient implements TradingClient {
         basedOnSequence: request.basedOnSequence,
         offers: request.offers.map(({ side, priceMicro, sharesMicro }) => ({ side, priceMicro, sharesMicro })),
       }),
-      policy: this.writePolicy,
+      repeat: noop,
     };
     const { status, text } = await this.exchange(call, context);
     if (status === 200) return { kind: "replaced", book: readBody(call.label, text, parseBotBook) };
@@ -207,11 +209,13 @@ export class TradingHttpClient implements TradingClient {
     let reachedTrading = false;
     let answer: Answer;
     try {
-      answer = await call.policy.execute(async ({ signal }) => {
-        attempts += 1;
+      answer = await call.repeat.execute(async () => {
         const token = await tokens.token();
-        reachedTrading = true;
-        return this.attempt(call, token, context, signal);
+        return this.policies.trading.execute(({ signal }) => {
+          attempts += 1;
+          reachedTrading = true;
+          return this.attempt(call, token, context, signal);
+        });
       });
     } catch (error) {
       throw failureOf(error, call.label, reachedTrading);
