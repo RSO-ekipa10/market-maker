@@ -34,7 +34,7 @@ beforeAll(async () => {
     .start();
   server = { host: container.getHost(), port: container.getMappedPort(4222) };
   url = `nats://${server.host}:${String(server.port)}`;
-  connection = await connect({ servers: url });
+  connection = await connect({ servers: url, waitOnFirstConnect: true });
   manager = await jetstreamManager(connection);
   publisher = jetstream(connection);
 });
@@ -359,6 +359,28 @@ describe("JetStreamConsumer", () => {
 
       expect(consumer.isConsuming()).toBe(true);
       expect((await consumerInfo(MARKETS_CONSUMER)).config.deliver_policy).toBe(DeliverPolicy.New);
+    });
+
+    it("creates a consumer again that vanished while a message was in hand, for the events published from then on", async () => {
+      await createStream(MARKETS_CONSUMER);
+      handler.hold("in hand");
+      const consumer = start(MARKETS_CONSUMER);
+      await consuming();
+      await publish("in hand");
+      await waitUntil(() => handler.bodies.length === 1);
+
+      // Gone before the next message is asked for, so nobody answers that request.
+      await manager.consumers.delete(MARKETS_CONSUMER.stream, DURABLE);
+      await publish("while there was none");
+      handler.release("in hand");
+      await consuming(2);
+      await publish("after");
+      await waitUntil(() => handler.bodies.includes("after"));
+      await waitUntil(settled(MARKETS_CONSUMER));
+
+      // The periodic check covers the market of the event between the two consumers.
+      expect(handler.bodies).toEqual(["in hand", "after"]);
+      expect(consumer.isConsuming()).toBe(true);
     });
 
     it("reports a lost connection and consumes again after the client reconnected", async () => {
