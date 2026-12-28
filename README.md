@@ -263,7 +263,9 @@ between 250 ms and 2 s. Network errors, timeouts, `408`, `429` and `5xx` count a
 retried by the client: after a failure the prices may be stale, so the next attempt reads the book again. A redirect is
 never followed, so the bearer token cannot go to another host. A `401` drops the cached token and fails the call for the
 whole service (the periodic check ends its run; the next call fetches a new token); a `403` means trading does not admit
-the client `market-maker`. The token and the client secret never appear in a log line or an error message.
+the client `market-maker`. The token and the client secret never appear in a log line or an error message. Each attempt gets the
+service token before it enters the circuit and the timeout, so a slow or failing Keycloak opens no circuit to trading.
+The request for a token has a timeout of its own, 3 s.
 
 Failures are counted rather than hidden: the periodic check logs one summary per run, at `warn` when `failed` or `refused`
 is above 0. A `refused` count on every run is a defect to look at; a few right after trading lowered its
