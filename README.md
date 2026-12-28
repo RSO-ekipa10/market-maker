@@ -36,7 +36,9 @@ the process started are passed over, because the check at start reads every open
 - There is no inbox. A repeated or late event costs one read, and a list equal to the resting one is not sent.
 
 A stream that does not exist yet (its publisher creates it) or a NATS server that is down does not stop the bot: it logs
-a warning, tries again every 5 s and quotes through the periodic check meanwhile.
+a warning, tries again every 5 s and quotes through the periodic check meanwhile. A consumer that vanished is created
+again in the same way. Events published before the new one exists do not reach it, and the periodic check covers their
+markets.
 
 ## What it needs
 

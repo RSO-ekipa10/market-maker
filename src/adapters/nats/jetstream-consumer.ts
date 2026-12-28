@@ -157,6 +157,7 @@ export class JetStreamConsumer {
     // again. With abort_on_missing_resource the iteration ends and the next round does.
     const messages = await consumer.consume({ max_messages: 1, abort_on_missing_resource: true });
     this.messages = messages;
+    void this.endWhenNobodyAnswers(messages);
     // stop() may have run during the setup, when there was nothing to stop yet.
     if (this.stopping) messages.stop();
     consuming();
@@ -168,6 +169,16 @@ export class JetStreamConsumer {
       }
     } finally {
       this.messages = null;
+    }
+  }
+
+  /**
+   * A consumer that vanished while a message was handled is not there for the next request. The client then asks again at
+   * once and for ever, and each answer passes for a sign of life; so the reading ends here and the loop makes it again.
+   */
+  private async endWhenNobodyAnswers(messages: ConsumerMessages): Promise<void> {
+    for await (const { type } of messages.status()) {
+      if (type === "no_responders") messages.stop(new Error("Nobody answers for the consumer; it is gone"));
     }
   }
 
