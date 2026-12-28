@@ -135,11 +135,15 @@ platform (prom-client 15).
 | `http_request_duration_seconds` | histogram, prom-client's default buckets | `method`, `route`, `status_code` |
 | `market_maker_quote_runs_total` | counter | `outcome` |
 | `market_maker_refused_puts_total` | counter | none |
+| `service_info` | gauge, always 1 | `version` |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
 
 - The bot's HTTP surface is the three probes, so the request series count the probes (`route` is `/health/ready` and so
   on), the `404` of any other path and the `400` of a malformed URL, which Fastify answers without any hook (`route` is
   `unmatched` for both; a raw URL never becomes a label value).
+- A request whose client hangs up before the answer is complete is counted with `status_code` `499`, and its duration is
+  the time until then.
+- `service_info` says which version runs (`SERVICE_VERSION`).
 - `tenant` is always `none`: the bot verifies no token, and it never takes a tenant from a header or a body.
 - `outcome` is how one quote run of one market ended: `quoted`, `unchanged` (no `PUT` needed), `stopped`, `not_ready`,
   `not_found`, `disabled` (the kill switch), `contended` (every attempt met a stale sequence), `refused`, or `error`
